@@ -16,14 +16,13 @@ Building for Dreamcast
 
 4. make DC=1 (DEBUGMODE=1 DEBUG=1 for Debug)
 
-5. Your .elf will be generated in SRB2-DC/bin/DC/Release (or Debug if
- debug build)
+5. Your .elf will be generated in /bin/DC/Release (or Debug if debug build)
 
-6. Load the .elf with your preferred method (Generate a CDI using the
-project folder as the asset directory if you like,
-or stream the game using a Serial Coder's Cable, or Broadband Adapter
-with DC-TOOL, also pointing to the project root
-as the asset dir)
+6. Load the .elf with your preferred method (Generate a CDI using the project folder as the asset directory if you like,or stream the game using a Serial Coder's Cable, or Broadband Adapter with DC-TOOL, also pointing to the project root as the asset dir)
+
+    6a. It should be noted that /pc is currently the default prefix, for debugging with a Coder's Cable or BBA. If you want a CDI, you'll have to change the default directory to /cd.
+
+
 
 Special thanks to:
 
