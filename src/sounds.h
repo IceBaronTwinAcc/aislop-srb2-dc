@@ -20,6 +20,12 @@
 #ifndef __SOUNDS__
 #define __SOUNDS__
 
+#ifdef _arch_dreamcast
+#include <dc/sound/sfxmgr.h>   /* sfxhnd_t, SFXHND_INVALID */
+#include <dc/sound/stream.h>    /* snd_stream_hnd_t, SND_STREAM_INVALID */
+#endif
+
+
 // Customisable sounds for Skins
 typedef enum
 {
@@ -97,6 +103,15 @@ struct sfxinfo_struct
 
 	// Zmemory string
 	char *zname;
+
+#ifdef _arch_dreamcast
+    /* Dreamcast/KOS ADPCM backend state (runtime-managed). */
+    boolean adpcm;           /* true once loaded into AICA RAM via snd_sfx_load */
+    boolean preload;         /* keep resident in AICA RAM (core SFX) */
+    sfxhnd_t sfx_handle;     /* handle returned by snd_sfx_load (SFXHND_INVALID if not loaded) */
+    char adpcm_path[256];    /* resolved path used for this SFX */
+#endif
+
 };
 
 //
@@ -115,6 +130,9 @@ typedef struct
 
 	// music handle once registered
 	INT32 handle;
+#ifdef _arch_dreamcast
+    snd_stream_hnd_t music_handle; /* KOS stream handle (SND_STREAM_INVALID if none) */
+#endif
 } musicinfo_t;
 
 // the complete set of sound effects
@@ -1517,5 +1535,6 @@ typedef enum
 void S_InitRuntimeSounds(void);
 sfxenum_t S_AddSoundFx(const char *name, INT32 singularity, INT32 pitch, boolean skinsound);
 void S_RemoveSoundFx(sfxenum_t id);
+void S_ResetAdpcmState(void);
 
 #endif

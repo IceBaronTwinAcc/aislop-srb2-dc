@@ -1497,3 +1497,25 @@ void S_RemoveSoundFx(sfxenum_t id)
 		S_sfx[id].priority = 0;
 	}
 }
+
+// ------------------------------------------------------------------------
+// Dreamcast/KOS ADPCM backend helpers
+// ------------------------------------------------------------------------
+
+void S_ResetAdpcmState(void)
+{
+#ifdef _arch_dreamcast
+    INT32 i;
+
+    for (i = 0; i < NUMSFX; i++)
+    {
+        S_sfx[i].adpcm = false;
+        S_sfx[i].preload = false;
+        S_sfx[i].sfx_handle = SFXHND_INVALID;
+        S_sfx[i].adpcm_path[0] = '\0';
+    }
+
+    for (i = 0; i < NUMMUSIC; i++)
+        S_music[i].music_handle = SND_STREAM_INVALID;
+#endif
+}
