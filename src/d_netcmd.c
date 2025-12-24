@@ -3474,7 +3474,7 @@ static void Command_ListWADS_f(void)
   */
 static void Command_Version_f(void)
 {
-	CONS_Printf(text[VERSIONCMD], VERSIONSTRING, compdate, comptime, comprevision);
+//	CONS_Printf(text[VERSIONCMD], VERSIONSTRING, compdate, comptime, comprevision);
 }
 
 #ifdef UPDATE_ALERT

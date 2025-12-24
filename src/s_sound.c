@@ -33,6 +33,16 @@ extern INT32 msg_id;
 #include "g_game.h"
 #include "m_argv.h"
 #include "r_main.h" // R_PointToAngle2() used to calc stereo sep.
+
+#ifdef _arch_dreamcast
+#include <stdio.h>
+#include <string.h>
+#include <dc/sound/stream.h>
+#include <kos/fs.h>
+#include <kos/thread.h>
+#include <fcntl.h>
+#endif
+
 #include "r_things.h" // for skins
 #include "i_system.h"
 #include "i_sound.h"
@@ -42,6 +52,14 @@ extern INT32 msg_id;
 #include "d_main.h"
 #include "r_sky.h" // skyflatnum
 #include "p_local.h" // camera info
+
+#ifdef _arch_dreamcast
+/* HW3SOUND pulls in KOS' dc/vector.h which conflicts with SRB2's own vector types. */
+#ifdef HW3SOUND
+#undef HW3SOUND
+#endif
+#endif
+
 
 #ifdef HW3SOUND
 // 3D Sound Interface
@@ -152,6 +170,198 @@ static boolean mus_paused = 0;
 musicinfo_t *mus_playing = 0;
 
 static INT32 nextcleanup;
+
+
+#ifdef _arch_dreamcast
+// ------------------------------------------------------------------------
+// Dreamcast / KOS streaming digital music (Yamaha ADPCM)
+// ------------------------------------------------------------------------
+//
+// This backend streams ADPCM from the filesystem (e.g. "/pc/music/NAME.wav")
+// into the AICA using KOS' snd_stream_* API.
+//
+// Important: snd_stream_init() implicitly calls snd_init() and can potentially
+// overwrite AICA state; we therefore initialize streaming on first use.
+// See KOS docs: snd_stream_init / snd_stream_alloc / snd_stream_start_adpcm.
+//
+static snd_stream_hnd_t dc_music_stream = SND_STREAM_INVALID;
+static int              dc_music_fd     = -1;
+static boolean          dc_music_inited = false;
+static boolean          dc_music_loop   = true;
+
+static UINT8 dc_music_buf[SND_STREAM_BUFFER_MAX_ADPCM] __attribute__((aligned(32)));
+
+static kthread_t *dc_music_thread = NULL;
+static volatile int dc_music_thread_run = 0;
+
+static const char *DC_StoragePrefix(void)
+{
+    // Prefer /pc when running under dc-load; fall back to /cd for GD-ROM images.
+    static char prefix[4] = {0};
+    if (prefix[0])
+        return prefix;
+
+    int fd = fs_open("/pc/srb2.srb", O_RDONLY);
+    if (fd >= 0)
+    {
+        fs_close(fd);
+        strcpy(prefix, "/pc");
+        return prefix;
+    }
+
+    strcpy(prefix, "/cd");
+    return prefix;
+}
+
+static void *DC_MusicCallback(snd_stream_hnd_t hnd, int smp_req, int *smp_recv)
+{
+    (void)hnd;
+
+    if (dc_music_fd < 0)
+    {
+        *smp_recv = 0;
+        return NULL;
+    }
+
+    if (smp_req > (int)sizeof(dc_music_buf))
+        smp_req = (int)sizeof(dc_music_buf);
+
+    int bytes = fs_read(dc_music_fd, dc_music_buf, smp_req);
+    if (bytes < 0)
+    {
+        // I/O error (or device busy): try again next poll.
+        *smp_recv = 0;
+        return NULL;
+    }
+
+    if (bytes == 0)
+    {
+        // EOF.
+        if (!dc_music_loop)
+        {
+            *smp_recv = 0;
+            return NULL;
+        }
+
+        fs_seek(dc_music_fd, 0, SEEK_SET);
+        bytes = fs_read(dc_music_fd, dc_music_buf, smp_req);
+        if (bytes <= 0)
+        {
+            *smp_recv = 0;
+            return NULL;
+        }
+    }
+
+    // Ensure DMA-friendly size.
+    bytes &= ~31;
+
+    *smp_recv = bytes;
+    return dc_music_buf;
+}
+
+static void *DC_MusicThread(void *p)
+{
+    (void)p;
+
+    while (dc_music_thread_run)
+    {
+        if (dc_music_stream != SND_STREAM_INVALID)
+            snd_stream_poll(dc_music_stream);
+
+        thd_sleep(10);
+    }
+
+    return NULL;
+}
+
+static void DC_MusicThread_Start(void)
+{
+    if (dc_music_thread_run)
+        return;
+
+    dc_music_thread_run = 1;
+    dc_music_thread = thd_create(0, DC_MusicThread, NULL);
+}
+
+void DC_MusicThread_Stop(void)
+{
+    if (!dc_music_thread)
+        return;
+
+    dc_music_thread_run = 0;
+    thd_join(dc_music_thread, NULL);
+    dc_music_thread = NULL;
+}
+
+void DC_StopStream(void)
+{
+    DC_MusicThread_Stop();
+
+    if (dc_music_stream != SND_STREAM_INVALID)
+    {
+        snd_stream_stop(dc_music_stream);
+        snd_stream_destroy(dc_music_stream);
+        dc_music_stream = SND_STREAM_INVALID;
+    }
+
+    if (dc_music_fd >= 0)
+    {
+        fs_close(dc_music_fd);
+        dc_music_fd = -1;
+    }
+}
+
+static boolean DC_StartStream(const char *musicname, boolean looping)
+{
+    char path[256];
+
+    DC_StopStream();
+
+    if (!dc_music_inited)
+    {
+        if (snd_stream_init() < 0)
+            return false;
+
+        dc_music_inited = true;
+    }
+
+    dc_music_loop = looping ? true : false;
+
+    snprintf(path, sizeof path, "%s/music/%s.wav", DC_StoragePrefix(), musicname);
+
+    dc_music_fd = fs_open(path, O_RDONLY);
+    if (dc_music_fd < 0)
+    {
+        CONS_Printf("DC_StartStream: Couldn't open '%s'\n", path);
+        dc_music_fd = -1;
+        return false;
+    }
+
+    dc_music_stream = snd_stream_alloc(DC_MusicCallback, SND_STREAM_BUFFER_MAX_ADPCM);
+    if (dc_music_stream == SND_STREAM_INVALID)
+    {
+        CONS_Printf("DC_StartStream: snd_stream_alloc failed\n");
+        fs_close(dc_music_fd);
+        dc_music_fd = -1;
+        return false;
+    }
+
+    // Apply current volume (0..31 -> 0..255).
+    {
+        int vol31 = cv_digmusicvolume.value;
+        if (vol31 < 0) vol31 = 0;
+        if (vol31 > 31) vol31 = 31;
+        snd_stream_volume(dc_music_stream, (vol31 * 255) / 31);
+    }
+
+    DC_MusicThread_Start();
+
+    // Start ADPCM streaming: (freq, stereo)
+    snd_stream_start_adpcm(dc_music_stream, 44100, 1);
+
+    return true;
+}
+#endif // _arch_dreamcast
 
 //
 // Internals.
@@ -716,12 +926,31 @@ void S_StopSound(void *origin)
 //
 void S_PauseSound(void)
 {
+
+#ifdef _arch_dreamcast
+    if (dc_music_stream == SND_STREAM_INVALID || mus_paused)
+        return;
+
+    snd_stream_stop(dc_music_stream);
+    mus_paused = true;
+    return;
+#endif
+
 	if (!nodigimusic)
 		I_PauseSong(0);
 
 	if (mus_playing && !mus_paused)
 	{
 		I_PauseSong(mus_playing->handle);
+#ifdef _arch_dreamcast
+    if (dc_music_stream == SND_STREAM_INVALID || !mus_paused)
+        return;
+
+    snd_stream_start_adpcm(dc_music_stream, 44100, 1);
+    mus_paused = false;
+    return;
+#endif
+
 		mus_paused = true;
 	}
 
@@ -936,6 +1165,19 @@ void S_UpdateSounds(void)
 
 void S_SetDigMusicVolume(INT32 volume)
 {
+
+#ifdef _arch_dreamcast
+    // Keep SRB2's cvar plumbing intact, but drive KOS stream volume directly.
+    if (volume < 0) volume = 0;
+    if (volume > 31) volume = 31;
+    actualdigmusicvolume = volume;
+
+    if (dc_music_stream != SND_STREAM_INVALID)
+        snd_stream_volume(dc_music_stream, (volume * 255) / 31);
+
+    return;
+#endif
+
 	if (volume < 0 || volume > 31)
 		CONS_Printf("musicvolume should be between 0-31\n");
 
@@ -1027,6 +1269,21 @@ static boolean S_MIDIMusic(musicinfo_t *music, INT32 looping)
 
 static boolean S_DigMusic(musicinfo_t *music, INT32 looping)
 {
+
+#ifdef _arch_dreamcast
+    if (!music || !music->name)
+        return false;
+
+    // Stream ADPCM from filesystem via KOS.
+    if (!DC_StartStream(music->name, looping ? true : false))
+        return false;
+
+    music->music_handle = dc_music_stream;
+    mus_playing = music;
+    mus_paused = false;
+    return true;
+#endif
+
 	if (nodigimusic)
 		return false;
 
@@ -1086,6 +1343,19 @@ boolean S_SpeedMusic(float speed)
 
 void S_StopMusic(void)
 {
+
+#ifdef _arch_dreamcast
+    if (dc_music_stream != SND_STREAM_INVALID || dc_music_fd >= 0)
+        DC_StopStream();
+
+    if (mus_playing)
+        mus_playing->music_handle = SND_STREAM_INVALID;
+
+    mus_playing = NULL;
+    mus_paused = false;
+    return;
+#endif
+
 	if (!mus_playing)
 		return;
 
