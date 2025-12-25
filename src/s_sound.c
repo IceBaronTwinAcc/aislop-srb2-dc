@@ -194,24 +194,6 @@ static UINT8 dc_music_buf[SND_STREAM_BUFFER_MAX_ADPCM] __attribute__((aligned(32
 static kthread_t *dc_music_thread = NULL;
 static volatile int dc_music_thread_run = 0;
 
-static const char *DC_StoragePrefix(void)
-{
-    // Prefer /pc when running under dc-load; fall back to /cd for GD-ROM images.
-    static char prefix[4] = {0};
-    if (prefix[0])
-        return prefix;
-
-    int fd = fs_open("/pc/srb2.srb", O_RDONLY);
-    if (fd >= 0)
-    {
-        fs_close(fd);
-        strcpy(prefix, "/pc");
-        return prefix;
-    }
-
-    strcpy(prefix, "/cd");
-    return prefix;
-}
 
 static void *DC_MusicCallback(snd_stream_hnd_t hnd, int smp_req, int *smp_recv)
 {
@@ -327,7 +309,7 @@ static boolean DC_StartStream(const char *musicname, boolean looping)
 
     dc_music_loop = looping ? true : false;
 
-    snprintf(path, sizeof path, "%s/music/%s.wav", DC_StoragePrefix(), musicname);
+    snprintf(path, sizeof path, "./music/%s.wav", musicname);
 
     dc_music_fd = fs_open(path, O_RDONLY);
     if (dc_music_fd < 0)
@@ -596,15 +578,6 @@ lumpnum_t S_GetSfxLumpNum(sfxinfo_t *sfx)
 void S_StopSounds(void)
 {
 	INT32 cnum;
-
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-	{
-		HW3S_StopSounds();
-		return;
-	}
-#endif
-
 	// kill all playing sounds at start of level
 	for (cnum = 0; cnum < numofchannels; cnum++)
 		if (channels[cnum].sfxinfo)
@@ -615,13 +588,6 @@ void S_StopSoundByNum(sfxenum_t sfxnum)
 {
 	INT32 cnum;
 
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-	{
-		HW3S_StopSoundByNum(sfxnum);
-		return;
-	}
-#endif
 	for (cnum = 0; cnum < numofchannels; cnum++)
 	{
 		if (channels[cnum].sfxinfo == &S_sfx[sfxnum])
@@ -676,14 +642,6 @@ void S_StartSoundAtVolume(const void *origin_p, sfxenum_t sfx_id, INT32 volume)
 
 	if (nosound)
 		return;
-
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-	{
-		HW3S_StartSound(origin, sfx_id);
-		return;
-	};
-#endif
 
 	if (cv_chasecam.value)
 	{
@@ -766,7 +724,7 @@ void S_StartSoundAtVolume(const void *origin_p, sfxenum_t sfx_id, INT32 volume)
 
 		// This is supposed to handle the loading/caching.
 		// For some odd reason, the caching is done nearly
-		// each time the sound is needed?
+		// each time the sound is needed? FIXME
 
 		// cache data if necessary
 		// NOTE: set sfx->data NULL sfx->lump -1 to force a reload
@@ -887,11 +845,6 @@ void S_StartSound(const void *origin, sfxenum_t sfx_id)
 	}
 
 	// the volume is handled 8 bits
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-		HW3S_StartSound(origin, sfx_id);
-	else
-#endif
 		S_StartSoundAtVolume(origin, sfx_id, 255);
 }
 
@@ -904,13 +857,6 @@ void S_StopSound(void *origin)
 	if (!origin)
 		return;
 
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-	{
-		HW3S_StopSound(origin);
-		return;
-	}
-#endif
 	for (cnum = 0; cnum < numofchannels; cnum++)
 	{
 		if (channels[cnum].sfxinfo && channels[cnum].origin == origin)
@@ -1065,36 +1011,6 @@ void S_UpdateSounds(void)
 		}
 	}
 
-	// Clean up unused data.
-#if 0
-	{
-		static tic_t nextcleanup = 0;
-		size_t i;
-		if (!gametic) nextcleanup = 0;
-		if (gametic > nextcleanup)
-		{
-			for (i = 1; i < NUMSFX; i++)
-			{
-				if (S_sfx[i].usefulness == 0)
-				{
-					S_sfx[i].usefulness--;
-
-					// don't forget to unlock it !!!
-					// __dmpi_unlock_....
-					//Z_ChangeTag(S_sfx[i].data, PU_CACHE);
-					I_FreeSfx(S_sfx+i);
-					//S_sfx[i].data = 0;
-
-					CONS_Printf("\2flushed sfx %.6s\n", S_sfx[i].name);
-				}
-			}
-			nextcleanup = gametic + 15;
-		}
-	}
-#endif
-
-	// FIXTHIS: nextcleanup is probably unused
-
 	for (cnum = 0; cnum < numofchannels; cnum++)
 	{
 		c = &channels[cnum];
@@ -1225,46 +1141,9 @@ void S_SetSfxVolume(INT32 volume)
 
 static boolean S_MIDIMusic(musicinfo_t *music, INT32 looping)
 {
-	if (nomidimusic)
-		return false;
-
-	if (music_disabled)
-		return false;
-
-	// get lumpnum if neccessary
-	if (!music->lumpnum)
-	{
-		if (W_CheckNumForName(va("d_%s", music->name)) == LUMPERROR)
-			return false;
-		music->lumpnum = W_GetNumForName(va("d_%s", music->name));
-	}
-
-	// load & register it
-	music->data = W_CacheLumpNum(music->lumpnum, PU_MUSIC);
-#if defined (macintosh) && !defined (SDL)
-	music->handle = I_RegisterSong(music_num);
-#else
-	music->handle = I_RegisterSong(music->data, W_LumpLength(music->lumpnum));
-#endif
-
-#ifdef MUSSERV
-	if (msg_id != -1)
-	{
-		struct musmsg msg_buffer;
-
-		msg_buffer.msg_type = 6;
-		memset(msg_buffer.msg_text, 0, sizeof (msg_buffer.msg_text));
-		sprintf(msg_buffer.msg_text, "d_%s", music->name);
-		msgsnd(msg_id, (struct msgbuf*)&msg_buffer, sizeof (msg_buffer.msg_text), IPC_NOWAIT);
-	}
-#endif
-
-	// play it
-	if (!I_PlaySong(music->handle, looping))
-		return false;
-
-	mus_playing = music;
-	return true;
+	(void)music;
+	(void)looping;
+	return false;
 }
 
 static boolean S_DigMusic(musicinfo_t *music, INT32 looping)
@@ -1574,11 +1453,6 @@ INT32 S_AdjustSoundParams(const mobj_t *listener, const mobj_t *source, INT32 *v
 INT32 S_SoundPlaying(void *origin, sfxenum_t id)
 {
 	INT32 cnum;
-
-#ifdef HW3SOUND
-	if (hws_mode != HWS_DEFAULT_MODE)
-		return HW3S_SoundPlaying(origin, id);
-#endif
 
 	for (cnum = 0; cnum < numofchannels; cnum++)
 	{
