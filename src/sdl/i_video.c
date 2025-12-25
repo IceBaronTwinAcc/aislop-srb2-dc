@@ -35,11 +35,6 @@
 #pragma warning(default : 4214 4244)
 #endif
 
-#if SDL_VERSION_ATLEAST(1,2,9) && defined (_arch_dreamcast)
-#define HAVE_DCSDL
-#include "SDL_dreamcast.h"
-#endif
-
 #if SDL_VERSION_ATLEAST(1,2,9) && defined (GP2X)
 #define HAVE_GP2XSDL
 #include "SDL_gp2x.h"
