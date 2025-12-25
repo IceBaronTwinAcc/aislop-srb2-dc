@@ -57,34 +57,11 @@ static int dc_clamp_int(int v, int lo, int hi) {
 	return v;
 }
 
-// Keep this in sync with the probe in s_sound.c.
-static const char *DC_StoragePrefix(void)
-{
-	static char prefix[4] = {0};
-
-	if (prefix[0])
-		return prefix;
-
-	// If the core data file exists on /pc, assume dcload. Otherwise assume /cd.
-	int fd = fs_open("/pc/srb2.srb", O_RDONLY);
-	if (fd >= 0)
-	{
-		fs_close(fd);
-		strcpy(prefix, "/pc");
-	}
-	else
-	{
-		strcpy(prefix, "/cd");
-	}
-
-	return prefix;
-}
-
 static void dc_build_sfx_path(char *out, size_t out_sz, const char *sfxname)
 {
 	// Files are expected to be Yamaha ADPCM on Dreamcast.
-	// Example: /pc/sfx/itemup.wav
-	snprintf(out, out_sz, "%s/sfx/%s.wav", DC_StoragePrefix(), sfxname);
+	// Example: ./sfx/itemup.wav
+	snprintf(out, out_sz, "./sfx/%s.wav", sfxname);
 }
 
 #endif // _arch_dreamcast
@@ -189,7 +166,7 @@ void I_ShutdownSound(void)
 	if (!sound_started)
 		return;
 
-	// Stop digital music streaming if active.
+	// Stop digital music streaming if active (implemented in s_sound.c).
 	DC_StopStream();
 
 	// Stop and unload all SFX from AICA RAM.
@@ -221,7 +198,7 @@ INT32 I_StartSound(sfxenum_t id, INT32 vol, INT32 sep, INT32 pitch, INT32 priori
 	if ((INT32)id < 0)
 		return -1;
 
-	// Sound Effects Table
+	// SRB2 keeps S_sfx as a global table.
 	sfxinfo_t *sfx = &S_sfx[id];
 
 	// Load on-demand.
@@ -240,7 +217,7 @@ INT32 I_StartSound(sfxenum_t id, INT32 vol, INT32 sep, INT32 pitch, INT32 priori
 	// Apply master volume.
 	v = (v * dc_sfx_master_vol255) / 255;
 
-	// SRB2 sep is 0..255 (left..right)
+
 	int pan = dc_clamp_int((int)sep, 0, 255);
 
 	// Returns an AICA voice/channel id (INT32).
@@ -277,7 +254,8 @@ INT32 I_SoundIsPlaying(INT32 handle)
 void I_UpdateSoundParams(INT32 handle, INT32 vol, INT32 sep, INT32 pitch)
 {
 #ifdef _arch_dreamcast
-	// FIXME
+	// KOS's high-level SFX API doesn't expose a stable param-update interface
+	// across all versions. For now, keep it safe as a no-op.
 	(void)handle;
 	(void)vol;
 	(void)sep;
