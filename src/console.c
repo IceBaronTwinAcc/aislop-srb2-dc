@@ -366,7 +366,7 @@ void CON_Init(void)
 	CON_InputInit();
 
 	// load console background pic
-	con_backpic = (patch_t *)W_CacheLumpName("CONSBACK",PU_STATIC);
+	con_backpic = (patch_t *)W_CachePatchName("CONSBACK",PU_STATIC);
 
 	// register our commands
 	//

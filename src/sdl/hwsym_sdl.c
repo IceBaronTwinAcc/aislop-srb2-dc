@@ -51,7 +51,11 @@
 
 #ifdef HWRENDER
 #include "../hardware/hw_drv.h"
+#ifdef DC_PVR
+#include "SRB2DC/pvr_srb2.h"
+#else
 #include "ogl_sdl.h"
+#endif
 #endif
 
 #ifdef HW3SOUND
@@ -74,7 +78,11 @@ void *hwSym(const char *funcName,void *handle)
 {
 	void *funcPointer = NULL;
 	if (0 == strcmp("FinishUpdate", funcName))
+#ifdef DC_PVR
+		funcPointer = &FinishUpdate;
+#else
 		return funcPointer; //&FinishUpdate;
+#endif
 #ifdef HWRENDER
 	else if (0 == strcmp("Init", funcName))
 		funcPointer = &Init;
@@ -97,9 +105,17 @@ void *hwSym(const char *funcName,void *handle)
 	else if (0 == strcmp("SetSpecialState", funcName))
 		funcPointer = &SetSpecialState;
 	else if (0 == strcmp("SetPalette", funcName))
+#ifdef DC_PVR
+		funcPointer = &PVRSetPalette;
+#else
 		funcPointer = &OglSdlSetPalette;
+#endif
 	else if (0 == strcmp("GetTextureUsed", funcName))
 		funcPointer = &GetTextureUsed;
+#ifdef DC_PVR
+	else if (0 == strcmp("SetTexturePalette", funcName))
+		funcPointer = &SetTexturePalette;
+#endif
 	else if (0 == strcmp("DrawMD2", funcName))
 		funcPointer = &DrawMD2;
 	else if (0 == strcmp("DrawMD2i", funcName))

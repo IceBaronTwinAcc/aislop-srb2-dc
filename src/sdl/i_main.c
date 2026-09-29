@@ -21,6 +21,9 @@
 
 #include "../m_argv.h"
 #include "../d_main.h"
+#ifdef DC_AUTOSTART_MAP01
+#include "../g_game.h"
+#endif
 #include "../i_system.h"
 
 #ifdef __GNUC__
@@ -63,6 +66,9 @@ KOS_INIT_FLAGS(INIT_DEFAULT
 //| INIT_OCRAM
 //| INIT_NO_DCLOAD
 );
+#ifdef DC_RUNTIME_PROFILE
+#include <dc/scif.h>
+#endif
 #endif
 
 #if defined (_WIN32) && !defined (_XBOX) && !defined (_WIN32_WCE)
@@ -125,6 +131,13 @@ int main(int argc, char **argv)
 	myargv = argv; /// \todo pull out path to exe from this string
 #endif
 
+#if defined (_arch_dreamcast) && defined (DC_RUNTIME_PROFILE)
+	// scif_write busy-waits per byte; at the default baud rate each profile
+	// report stalls the game for a visible hitch. Use the SCIF's maximum rate.
+	scif_set_parameters(1562500, 1);
+	scif_init();
+#endif
+
 	logdir = D_Home();
 
 #ifdef LOGMESSAGES
@@ -163,6 +176,12 @@ int main(int argc, char **argv)
 	CONS_Printf ("Setting up SRB2...\n");
 	D_SRB2Main();
 	CONS_Printf ("Entering main game loop...\n");
+#ifdef DC_AUTOSTART_MAP01
+#ifndef DC_AUTOSTART_MAPNAME
+#define DC_AUTOSTART_MAPNAME "MAP01"
+#endif
+	G_DeferedInitNew(false, DC_AUTOSTART_MAPNAME, 0, false, false);
+#endif
 	// never return
 	D_SRB2Loop();
 

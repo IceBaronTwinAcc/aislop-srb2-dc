@@ -665,35 +665,63 @@ boolean P_LookForPlayers(mobj_t *actor, boolean allaround, boolean tracer, fixed
   * \return True if a player with ring shield is found, otherwise false.
   * \sa A_AttractChase
   */
+#if MAXPLAYERS != 32
+#error P_LookForShield assumes MAXPLAYERS fits a 32-bit mask
+#endif
+
+static inline INT32 P_LowestBit(UINT32 x)
+{
+#ifdef __GNUC__
+	return __builtin_ctz(x);
+#else
+	INT32 n = 0;
+	while (!(x & 1))
+	{
+		x >>= 1;
+		n++;
+	}
+	return n;
+#endif
+}
+
 static boolean P_LookForShield(mobj_t *actor)
 {
-	INT32 c = 0, stop;
+	INT32 c = 0, stop, look, i;
+	UINT32 ingame = 0, pending;
 	player_t *player;
-	sector_t *sector;
-
-	sector = actor->subsector->sector;
 
 	// BP: first time init, this allow minimum lastlook changes
 	if (actor->lastlook < 0)
 		actor->lastlook = P_Random();
 
-	actor->lastlook %= MAXPLAYERS;
+	look = actor->lastlook % MAXPLAYERS;
 
-	stop = (actor->lastlook - 1) & PLAYERSMASK;
+	stop = (look - 1) & PLAYERSMASK;
 
-	for (; ; actor->lastlook = ((actor->lastlook + 1) & PLAYERSMASK))
+	// This runs for every ring every tic. Visit only in-game slots, in the
+	// same order as the original look..stop scan (the stop slot is never
+	// checked), so lastlook and the result are unchanged.
+	for (i = 0; i < MAXPLAYERS; i++)
+		ingame |= (UINT32)playeringame[i] << i;
+	pending = look ? (ingame >> look) | (ingame << (MAXPLAYERS - look)) : ingame;
+	pending &= ~(1U << (MAXPLAYERS - 1));
+
+	while (pending)
 	{
-		// done looking
-		if (actor->lastlook == stop)
-			return false;
+		INT32 slot = (look + P_LowestBit(pending)) & PLAYERSMASK;
 
-		if (!playeringame[actor->lastlook])
-			continue;
+		pending &= pending - 1;
 
 		if (c++ == 2)
+		{
+			actor->lastlook = slot;
 			return false;
+		}
 
-		player = &players[actor->lastlook];
+		player = &players[slot];
+
+		if (!player->powers[pw_ringshield])
+			continue;
 
 		if (player->health <= 0 || !player->mo)
 			continue; // dead
@@ -703,15 +731,16 @@ static boolean P_LookForShield(mobj_t *actor)
 			(actor->type == MT_BLUETEAMRING && player->ctfteam != 2))
 			continue;
 
-		if (player->powers[pw_ringshield]
-			&& (P_AproxDistance(P_AproxDistance(actor->x-player->mo->x, actor->y-player->mo->y), actor->z-player->mo->z) < RING_DIST))
+		if (P_AproxDistance(P_AproxDistance(actor->x-player->mo->x, actor->y-player->mo->y), actor->z-player->mo->z) < RING_DIST)
 		{
+			actor->lastlook = slot;
 			P_SetTarget(&actor->tracer, player->mo);
 			return true;
 		}
 	}
 
-	//return false;
+	actor->lastlook = stop;
+	return false;
 }
 
 //

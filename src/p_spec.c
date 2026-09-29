@@ -107,6 +107,32 @@ static anim_t *lastanim;
 static anim_t *anims = NULL; /// \todo free leak
 static size_t maxanims;
 
+/** Marks every frame of each animated texture that has any frame marked,
+  * so level precaching loads whole animations rather than the first frame.
+  *
+  * \param present One flag per texture.
+  */
+void P_MarkAnimatedTextures(char *present)
+{
+	anim_t *anim;
+	INT32 i;
+
+	if (!anims)
+		return;
+	for (anim = anims; anim < lastanim; anim++)
+	{
+		if (!anim->istexture)
+			continue;
+		for (i = anim->basepic; i < anim->basepic + anim->numpics; i++)
+			if (present[i])
+				break;
+		if (i == anim->basepic + anim->numpics)
+			continue;
+		for (i = anim->basepic; i < anim->basepic + anim->numpics; i++)
+			present[i] = 1;
+	}
+}
+
 //
 // P_InitPicAnims
 //
@@ -4944,6 +4970,17 @@ void P_SpawnSpecials(INT32 fromnetsave)
 	totalrings = 1;
 
 	CheckForBustableBlocks = CheckForBouncySector = CheckForQuicksand = CheckForMarioBlocks = CheckForFloatBob = CheckForReverseGravity = false;
+
+	// Heat checks run every tic and walk a whole tag chain (every untagged
+	// line for tag 0), so remember whether any heat line exists at all.
+	// Specials are only ever cleared at runtime, never set to 13.
+	CheckForHeatLines = false;
+	for (i = 0; i < numlines; i++)
+		if (lines[i].special == 13)
+		{
+			CheckForHeatLines = true;
+			break;
+		}
 
 	// Init special SECTORs.
 	sector = sectors;

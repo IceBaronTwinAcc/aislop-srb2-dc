@@ -108,8 +108,8 @@ struct sfxinfo_struct
     /* Dreamcast/KOS ADPCM backend state (runtime-managed). */
     boolean adpcm;           /* true once loaded into AICA RAM via snd_sfx_load */
     boolean preload;         /* keep resident in AICA RAM (core SFX) */
+    boolean adpcm_missing;   /* a filesystem lookup for this SFX already failed */
     sfxhnd_t sfx_handle;     /* handle returned by snd_sfx_load (SFXHND_INVALID if not loaded) */
-    char adpcm_path[256];    /* resolved path used for this SFX */
 #endif
 
 };

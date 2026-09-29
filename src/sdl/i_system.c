@@ -62,7 +62,10 @@ typedef BOOL (WINAPI *p_SetProcessAffinityMask) (HANDLE, DWORD_PTR);
 
 #ifdef _arch_dreamcast
 #include <arch/gdb.h>
+#include <arch/arch.h>
 #include <arch/timer.h>
+#include <kos/thread.h>
+#include <malloc.h>
 //#include <conio/conio.h>
 #include <dc/pvr.h>
 void __set_fpscr(long); // in libgcc / kernel's startup.s?
@@ -80,6 +83,9 @@ void __set_fpscr(long); // in libgcc / kernel's startup.s?
 #ifdef SDL
 
 #include "SDL.h"
+#ifdef _arch_dreamcast
+#include "SDL_dreamcast.h"
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(default : 4214 4244)
@@ -664,7 +670,9 @@ static inline void I_StartupConsole(void)
 	char title[] = "SRB2 for Dreamcast!\n";
 	__set_fpscr(0x00040000); /* ignore FPU underflow */
 	//printf("\nHello world!\n\n");
+#ifndef DC_GLDC
 	pvr_init_defaults();
+#endif
 /*	conio_init(CONIO_TTY_PVR, CONIO_INPUT_LINE);
 	conio_set_theme(CONIO_THEME_MATRIX);
 	conio_clear();
@@ -717,7 +725,7 @@ void I_OutputMsg(const char *fmt, ...)
 #ifdef LOGMESSAGES
 	size_t d;
 #endif
-	XBOXSTATIC char txt[128];
+	XBOXSTATIC char txt[1024];
 	va_list  argptr;
 
 #ifdef _arch_dreamcast
@@ -725,7 +733,7 @@ void I_OutputMsg(const char *fmt, ...)
 #endif
 
 	va_start(argptr,fmt);
-	vsprintf(txt, fmt, argptr);
+	vsnprintf(txt, sizeof (txt), fmt, argptr);
 	va_end(argptr);
 
 #if defined (_WIN32) && !defined (_XBOX)
@@ -1078,6 +1086,35 @@ void I_GetJoystickEvents(void)
 
 */
 
+#ifdef _arch_dreamcast
+// SDL's Dreamcast port fakes keyboard keys and mouse input from the pad on
+// top of the real joystick events. The stick-as-mouse doubles up with the
+// joystick axes, and the face buttons would also press Ctrl/Alt/Shift/Space/
+// Tab/Return. The d-pad is only reported as emulated arrow keys (hats are
+// disabled for this port), so keep keyboard emulation for the arrows only
+// (and C, which stays Escape).
+static void I_DCSetupPadEmulation(void)
+{
+	int j;
+
+	SDL_DC_EmulateMouse(SDL_FALSE);
+	// I_GetJoystickEvents() already polls the button state and posts key
+	// events for it; SDL's button events would deliver every press twice.
+	SDL_EventState(SDL_JOYBUTTONDOWN, SDL_IGNORE);
+	SDL_EventState(SDL_JOYBUTTONUP, SDL_IGNORE);
+	for (j = 0; j < 4; j++)
+	{
+		SDL_DC_MapKey(j, SDL_DC_START, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_A, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_B, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_X, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_Y, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_L, SDLK_UNKNOWN);
+		SDL_DC_MapKey(j, SDL_DC_R, SDLK_UNKNOWN);
+	}
+}
+#endif
+
 static int joy_open(const char *fname)
 {
     int joyindex = atoi(fname);
@@ -1093,6 +1130,9 @@ static int joy_open(const char *fname)
         }
         else
             num_joy = SDL_NumJoysticks();
+#ifdef _arch_dreamcast
+        I_DCSetupPadEmulation();
+#endif
 
         if (num_joy < joyindex)
         {
@@ -2123,7 +2163,9 @@ void I_StartupTimer(void)
 
 void I_Sleep(void)
 {
-#if !(defined (_arch_dreamcast) || defined (_XBOX))
+#ifdef _arch_dreamcast
+	thd_sleep(1);
+#elif !defined (_XBOX)
 	if (cv_sleep.value != -1)
 		SDL_Delay(cv_sleep.value);
 #endif
@@ -2787,10 +2829,16 @@ const char *I_LocateWad(void)
 UINT32 I_GetFreeMem(UINT32 *total)
 {
 #if defined (_arch_dreamcast)
-	//Dreamcast!
+	// KOS detects 16MB retail or 32MB modded consoles at boot. Free memory
+	// is newlib's reusable pool plus the heap's remaining sbrk() room below
+	// the kernel stack.
+	struct mallinfo mi = mallinfo();
+	UINT32 top = (UINT32)_arch_mem_top - THD_KERNEL_STACK_SIZE;
+	UINT32 brk = (UINT32)(uintptr_t)sbrk(0);
+
 	if (total)
-		*total = 16<<20;
-	return 8<<20;
+		*total = (UINT32)HW_MEMSIZE;
+	return (UINT32)mi.fordblks + (brk < top ? top - brk : 0);
 #elif defined (_PSP)
 	// PSP
 	if (total)

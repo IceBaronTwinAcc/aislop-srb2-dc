@@ -2388,6 +2388,7 @@ noscript:
 	if (rendermode != render_soft && rendermode != render_none)
 	{
 		HWR_PrepLevelCache(numtextures);
+		HWR_PrecacheLevelTextures();
 	}
 #endif
 

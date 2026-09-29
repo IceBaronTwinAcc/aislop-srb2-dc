@@ -21,9 +21,23 @@
 #include "../doomstat.h"
 
 #ifdef HWRENDER
+#ifdef DC_RUNTIME_PROFILE
+#include <arch/timer.h>
+#endif
+#ifdef DC_PVR
+#include <dc/flashrom.h>
+#endif
 #include "hw_glob.h"
 #include "hw_light.h"
 #include "hw_drv.h"
+#include "hw_clip.h"
+
+// Use the angle-based clipper (hw_clip.c) for BSP visibility instead of
+// the screen-column solidsegs list. The column list is fixed to the
+// horizontal FOV, so a pitched camera's screen corners -- which see wider
+// than the horizon -- lost geometry, and large pitches needed extra full
+// BSP traversals to compensate.
+#define NEWCLIP
 
 #include "../i_video.h" // for rendermode == render_glide
 #include "../v_video.h"
@@ -54,6 +68,26 @@
 // ==========================================================================
 struct hwdriver_s hwdriver;
 
+#ifdef DC_RUNTIME_PROFILE
+static dc_hwr_profile_t dc_hwr_profile;
+
+void HWR_ReadProfile(dc_hwr_profile_t *profile)
+{
+	*profile = dc_hwr_profile;
+	memset(&dc_hwr_profile, 0, sizeof dc_hwr_profile);
+}
+
+// Called from hw_cache.c on every sprite/patch hardware-cache miss (i.e.
+// whenever a patch actually has to be decoded+uploaded, not just re-bound).
+// Kept separate from the "sprites" phase timer since HWR_DrawSprites doesn't
+// know in advance whether a given sprite will hit the cache or not.
+void HWR_AddPatchCacheProfile(UINT32 us)
+{
+	dc_hwr_profile.patchcache_us += us;
+	dc_hwr_profile.patchcache_miss_count++;
+}
+#endif
+
 // ==========================================================================
 //                                                                     PROTOS
 // ==========================================================================
@@ -74,10 +108,14 @@ static void HWR_Add3DWater(lumpnum_t lumpnum, extrasubsector_t *xsub, fixed_t fi
 static void HWR_Render3DWater(void);
 static void HWR_RenderTransparentWalls(void);
 #endif
-static void HWR_FoggingOn(void);
-static UINT32 atohex(const char *s);
-
 static void CV_filtermode_ONChange(void);
+#ifdef DC_PVR
+static void CV_mipmaps_ONChange(void);
+static void CV_refreshrate_ONChange(void);
+static void CV_halfrate_ONChange(void);
+static void CV_resolution_ONChange(void);
+static void CV_screensize_ONChange(void);
+#endif
 static void CV_anisotropic_ONChange(void);
 static void CV_FogDensity_ONChange(void);
 static void CV_grFov_OnChange(void);
@@ -126,22 +164,94 @@ consvar_t cv_grfiltermode = {"gr_filtermode", "Bilinear", CV_CALL, grfiltermode_
 #endif
 consvar_t cv_granisotropicmode = {"gr_anisotropicmode", "1", CV_CALL, granisotropicmode_cons_t,
                              CV_anisotropic_ONChange, 0, NULL, NULL, 0, 0, NULL};
+#ifdef DC_PVR
+consvar_t cv_grmipmaps = {"gr_mipmaps", "On", CV_SAVE|CV_CALL, CV_OnOff,
+                             CV_mipmaps_ONChange, 0, NULL, NULL, 0, 0, NULL};
+static CV_PossibleValue_t grrefreshrate_cons_t[] = {{50, "50Hz"}, {60, "60Hz"}, {0, NULL}};
+// The default is picked from the console's region in HWR_AddCommands.
+consvar_t cv_grrefreshrate = {"gr_refreshrate", "60Hz", CV_SAVE|CV_CALL, grrefreshrate_cons_t,
+                             CV_refreshrate_ONChange, 0, NULL, NULL, 0, 0, NULL};
+// Caps the frame rate to half the refresh rate (30fps NTSC, 25fps PAL).
+consvar_t cv_grhalfrate = {"gr_halfrate", "Off", CV_SAVE|CV_CALL, CV_OnOff,
+                             CV_halfrate_ONChange, 0, NULL, NULL, 0, 0, NULL};
+// PVR output resolution: 640x480 is 480p over VGA and 480i otherwise.
+static CV_PossibleValue_t grresolution_cons_t[] = {{240, "320x240"}, {480, "640x480"}, {0, NULL}};
+consvar_t cv_grresolution = {"gr_resolution", "640x480", CV_SAVE|CV_CALL, grresolution_cons_t,
+                             CV_resolution_ONChange, 0, NULL, NULL, 0, 0, NULL};
+// Shrinks the picture vertically between black bars for CRTs that overscan.
+static CV_PossibleValue_t grscreensize_cons_t[] = {{90, "90%"}, {92, "92%"}, {94, "94%"},
+	{96, "96%"}, {98, "98%"}, {100, "100%"}, {0, NULL}};
+consvar_t cv_grscreensize = {"gr_screensize", "100%", CV_SAVE|CV_CALL, grscreensize_cons_t,
+                             CV_screensize_ONChange, 0, NULL, NULL, 0, 0, NULL};
+#endif
 consvar_t cv_grcorrecttricks = {"gr_correcttricks", "On", 0, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
+#ifdef _arch_dreamcast
+// Splitting plane edges at T-junctions roughly triples plane vertex counts,
+// which costs the SH4 and the TA far more than the rare crack it hides.
+consvar_t cv_grsolvetjoin = {"gr_solvetjoin", "Off", 0, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
+#else
 consvar_t cv_grsolvetjoin = {"gr_solvetjoin", "On", 0, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
+#endif
 
 static CV_PossibleValue_t CV_MD2[] = {{0, "Off"}, {1, "On"}, {2, "Old"}, {0, NULL}};
 // console variables in development
 consvar_t cv_grmd2 = {"gr_md2", "Off", 0, CV_MD2, NULL, 0, NULL, NULL, 0, 0, NULL};
 
+#ifdef _arch_dreamcast
+// Caps how far into the level HWR_CheckBBox lets BSP traversal continue
+// (in map units, 0 = unlimited). In wide-open, FOF-heavy areas genuine
+// occlusion culling has little to work with, so the renderer otherwise
+// ends up visiting most of the level's walls/planes every single frame
+// regardless of what's actually meaningful to draw at that distance. This
+// puts a hard, tunable ceiling on that instead. Paired with depth fog
+// (see HWD_SET_RENDERDIST) that fades geometry into the background color
+// before the cutoff, so the hard edge isn't visible as a pop/hole.
+static CV_PossibleValue_t hwrenderdist_cons_t[] = {
+	{1024, "1024"}, {2048, "2048"}, {3072, "3072"}, {4096, "4096"},
+	{6144, "6144"}, {8192, "8192"}, {0, "Unlimited"}, {0, NULL}};
+consvar_t cv_hwrenderdist = {"hw_renderdist", "4096", CV_SAVE, hwrenderdist_cons_t, NULL, 0, NULL, NULL, 0, 0, NULL};
+#else
+consvar_t cv_hwrenderdist = {"hw_renderdist", "0", CV_SAVE, CV_Unsigned, NULL, 0, NULL, NULL, 0, 0, NULL};
+#endif
+
 static void CV_FogDensity_ONChange(void)
 {
+#ifndef DC_PVR
 	HWD.pfnSetSpecialState(HWD_SET_FOG_DENSITY, cv_grfogdensity.value);
+#endif
 }
 
 static void CV_filtermode_ONChange(void)
 {
 	HWD.pfnSetSpecialState(HWD_SET_TEXTUREFILTERMODE, cv_grfiltermode.value);
 }
+
+#ifdef DC_PVR
+static void CV_mipmaps_ONChange(void)
+{
+	HWD.pfnSetSpecialState(HWD_SET_MIPMAPS, cv_grmipmaps.value);
+}
+
+static void CV_refreshrate_ONChange(void)
+{
+	HWD.pfnSetSpecialState(HWD_SET_REFRESHRATE, cv_grrefreshrate.value);
+}
+
+static void CV_halfrate_ONChange(void)
+{
+	HWD.pfnSetSpecialState(HWD_SET_HALFRATE, cv_grhalfrate.value);
+}
+
+static void CV_resolution_ONChange(void)
+{
+	HWD.pfnSetSpecialState(HWD_SET_RESOLUTION, cv_grresolution.value);
+}
+
+static void CV_screensize_ONChange(void)
+{
+	HWD.pfnSetSpecialState(HWD_SET_SCREENSIZE, cv_grscreensize.value);
+}
+#endif
 
 static void CV_anisotropic_ONChange(void)
 {
@@ -435,7 +545,13 @@ UINT32 HWR_Lighting(INT32 light, UINT32 color, UINT32 fadecolor, boolean fogbloc
 	alpha = (realcolor.s.alpha*255)/25;
 	fogalpha = (fogcolor.s.alpha*255)/25;
 
+#ifdef DC_PVR
+	// Software fog relies on per-poly hardware fog to darken surfaces, which
+	// the PVR backend doesn't do; it would leave everything fullbright.
+	if (false)
+#else
 	if (cv_grfog.value && cv_grsoftwarefog.value) // Only do this when fog is on, software fog mode is on, and the poly is not from a fog block
+#endif
 	{
 		// Modulate the colors by alpha.
 		realcolor.s.red = (UINT8)(CALCLIGHT(alpha,realcolor.s.red));
@@ -477,6 +593,9 @@ UINT32 HWR_Lighting(INT32 light, UINT32 color, UINT32 fadecolor, boolean fogbloc
 		surfcolor.s.alpha = 0xFF;
 	}
 
+#ifndef DC_PVR
+	// PVR has no hardware fog state, so the rest of this block only
+	// recomputes fogcolor/light values that would otherwise go unused.
 	if(cv_grfog.value)
 	{
 		if (cv_grsoftwarefog.value)
@@ -507,6 +626,7 @@ UINT32 HWR_Lighting(INT32 light, UINT32 color, UINT32 fadecolor, boolean fogbloc
 		HWD.pfnSetSpecialState(HWD_SET_FOG_COLOR, (fogcolor.s.red*0x10000)+(fogcolor.s.green*0x100)+fogcolor.s.blue);
 		HWD.pfnSetSpecialState(HWD_SET_FOG_MODE, 1);
 	}
+#endif
 	return surfcolor.rgba;
 }
 
@@ -665,11 +785,16 @@ static void HWR_RenderPlane(sector_t *sector, extrasubsector_t *xsub, fixed_t fi
 		flatyref = (FIXED_TO_FLOAT(FixedMul(tempxsow, FINESINE(angle)) + FixedMul(tempytow, FINECOSINE(angle))));
 	}
 
+	{
+	// fflatsize is a power of two, so the reciprocal is exact.
+	const float invflatsize = 1.0f / fflatsize;
+	const float sowbase = scrollx - flatxref, towbase = flatyref + scrolly;
+
 	for (i = 0; i < nrPlaneVerts; i++,v3d++,pv++)
 	{
 		// Hurdler: add scrolling texture on floor/ceiling
-		v3d->sow = (float)((pv->x / fflatsize) - flatxref + scrollx);
-		v3d->tow = (float)(flatyref - (pv->y / fflatsize) + scrolly);
+		v3d->sow = (float)(pv->x * invflatsize + sowbase);
+		v3d->tow = (float)(towbase - pv->y * invflatsize);
 
 		//v3d->sow = (float)(pv->x / fflatsize);
 		//v3d->tow = (float)(pv->y / fflatsize);
@@ -708,6 +833,7 @@ static void HWR_RenderPlane(sector_t *sector, extrasubsector_t *xsub, fixed_t fi
 #else
 		sector = NULL;
 #endif
+	}
 	}
 
 	// only useful for flat coloured triangles
@@ -1026,6 +1152,7 @@ static void HWR_ProjectWall(wallVert3D   * wallVerts,
 // (in fact a clipping plane that has a constant, so can clip with simple 2d)
 // with the wall segment
 //
+#ifndef NEWCLIP
 static float HWR_ClipViewSegment(INT32 x, polyvertex_t *v1, polyvertex_t *v2)
 {
 	float num, den;
@@ -1054,6 +1181,22 @@ static float HWR_ClipViewSegment(INT32 x, polyvertex_t *v1, polyvertex_t *v2)
 
 	return num / den;
 }
+#endif
+
+#ifdef _arch_dreamcast
+// HWR_SplitWall/HWR_SplitFog submit one polygon per FOF light-band boundary
+// for every visible wall segment that crosses them. Areas with many stacked
+// FOFs (and therefore many light bands) multiply the per-line submission
+// cost by the full band count. The Dreamcast can't afford that in busy
+// scenes, so cap how many boundaries actually get split on -- any remaining
+// bands beyond the cap are merged into the nearest split's lighting instead
+// of being drawn as their own slice (a bounded loss of lighting granularity,
+// not a rendering correctness issue).
+#define HWR_WALL_LIGHTBAND_CAP 4
+#define HWR_NUMLIGHTS(sector) min((sector)->numlights, HWR_WALL_LIGHTBAND_CAP)
+#else
+#define HWR_NUMLIGHTS(sector) ((sector)->numlights)
+#endif
 
 //
 // HWR_SplitWall
@@ -1079,7 +1222,7 @@ static void HWR_SplitWall(sector_t *sector, wallVert3D *wallVerts, INT32 texnum,
 	pegb = wallVerts[0].t;
 	pegmul = (pegb - pegt) / (top - bot);
 
-	for (i = 1; i < sector->numlights; i++)
+	for (i = 1; i < HWR_NUMLIGHTS(sector); i++)
 	{
 		if (top < realbot)
 			return;
@@ -1287,7 +1430,7 @@ static void HWR_SplitFog(sector_t *sector, wallVert3D *wallVerts, FSurfaceInfo* 
 	pegb = wallVerts[0].t;
 	pegmul = (pegb - pegt) / (top - bot);
 
-	for (i = 1; i < sector->numlights; i++)
+	for (i = 1; i < HWR_NUMLIGHTS(sector); i++)
 	{
 		if (top < realbot)
 			return;
@@ -1427,7 +1570,7 @@ static void HWR_SplitFog(sector_t *sector, wallVert3D *wallVerts, FSurfaceInfo* 
 // Anything between means the wall segment has been clipped with solidsegs,
 //  reducing wall overdraw to a minimum
 //
-static void HWR_StoreWallRange(double startfrac, double endfrac)
+static void HWR_StoreWallRange(float startfrac, float endfrac)
 {
 	wallVert3D wallVerts[4];
 	v2d_t vs, ve; // start, end vertices of 2d line (view from above)
@@ -2062,6 +2205,7 @@ static void HWR_StoreWallRange(double startfrac, double endfrac)
 //Hurdler: end of 3d-floors test
 }
 
+#ifndef NEWCLIP
 //Hurdler: just like in r_bsp.c
 #if 1
 #define MAXSEGS         MAXVIDWIDTH/2+1
@@ -2334,9 +2478,23 @@ static boolean HWR_ClipToSolidSegs(INT32 first, INT32 last)
 	return true;
 }
 
+#endif // !NEWCLIP
+
 //
 // HWR_ClearClipSegs
 //
+#ifdef NEWCLIP
+static angle_t gr_frustumangle = 0xffffffff;
+
+static void HWR_ClearClipSegs(void)
+{
+	gld_clipper_Clear();
+	// Clip away everything outside the view's horizontal footprint.
+	if (gr_frustumangle < ANGLE_180)
+		gld_clipper_SafeAddClipRange(dup_viewangle + gr_frustumangle,
+			dup_viewangle - gr_frustumangle);
+}
+#else
 static void HWR_ClearClipSegs(void)
 {
 	gr_solidsegs[0].first = -0x7fffffff;
@@ -2345,12 +2503,125 @@ static void HWR_ClearClipSegs(void)
 	gr_solidsegs[1].last = 0x7fffffff;
 	hw_newend = gr_solidsegs+2;
 }
+#endif
 
 // -----------------+
 // HWR_AddLine      : Clips the given segment and adds any visible pieces to the line list.
 // Notes            : gr_cursectorlight is set to the current subsector -> sector -> light value
 //                  : (it may be mixed with the wall's own flat colour in the future ...)
 // -----------------+
+#ifdef NEWCLIP
+// True if the back sector's opaque FOF sides, as HWR_StoreWallRange draws
+// them, fill the whole opening between the two sectors. Such lines are
+// walls in practice (e.g. a thin sector filled by a solid FOF), and without
+// clipping them everything behind them gets drawn only to be hidden by the
+// depth test.
+static boolean HWR_FOFsCloseOpening(sector_t *front, sector_t *back)
+{
+	fixed_t lowcut, highcut, covered;
+	boolean progress = true;
+	ffloor_t *rover;
+
+	if (!back->ffloors || front->tag == back->tag)
+		return false;
+
+	highcut = min(front->ceilingheight, back->ceilingheight);
+	lowcut = max(front->floorheight, back->floorheight);
+	covered = lowcut;
+	while (covered < highcut && progress)
+	{
+		progress = false;
+		for (rover = back->ffloors; rover; rover = rover->next)
+		{
+			INT32 texnum;
+
+			if (!(rover->flags & FF_EXISTS) || !(rover->flags & FF_RENDERSIDES)
+				|| (rover->flags & (FF_INVERTSIDES|FF_TRANSLUCENT|FF_FOG)))
+				continue;
+			if (*rover->bottomheight > covered || *rover->topheight <= covered)
+				continue;
+			texnum = texturetranslation[sides[rover->master->sidenum[0]].midtexture];
+			if (texnum <= 0 || !(HWR_GetTextureFlags(texnum) & TF_OPAQUE))
+				continue;
+			covered = *rover->topheight;
+			progress = true;
+		}
+	}
+	return covered >= highcut;
+}
+
+static void HWR_AddLine(seg_t * line)
+{
+	angle_t angle1, angle2;
+
+	// SoM: Backsector needs to be run through R_FakeFlat
+	sector_t tempsec;
+
+	if (line->polyseg && !(line->polyseg->flags & POF_RENDERSIDES))
+		return;
+
+	gr_curline = line;
+
+	angle1 = R_PointToAngle(FLOAT_TO_FIXED(((polyvertex_t *)gr_curline->v1)->x),
+	                        FLOAT_TO_FIXED(((polyvertex_t *)gr_curline->v1)->y));
+	angle2 = R_PointToAngle(FLOAT_TO_FIXED(((polyvertex_t *)gr_curline->v2)->x),
+	                        FLOAT_TO_FIXED(((polyvertex_t *)gr_curline->v2)->y));
+
+	// backface culling : span is < ANGLE_180 if ang1 > ang2 : the seg is facing
+	if (angle1 - angle2 >= ANGLE_180)
+		return;
+
+	if (!gld_clipper_SafeCheckRange(angle2, angle1))
+		return;
+
+	gr_backsector = line->backsector;
+
+	// Single sided line?
+	if (!gr_backsector)
+	{
+		gld_clipper_SafeAddClipRange(angle2, angle1);
+		HWR_StoreWallRange(0, 1);
+		return;
+	}
+
+	gr_backsector = R_FakeFlat(gr_backsector, &tempsec, NULL, NULL, true);
+
+	// Closed door.
+	if (gr_backsector->ceilingheight <= gr_frontsector->floorheight ||
+	    gr_backsector->floorheight >= gr_frontsector->ceilingheight ||
+	    (!line->polyseg && HWR_FOFsCloseOpening(gr_frontsector, gr_backsector)))
+	{
+		gld_clipper_SafeAddClipRange(angle2, angle1);
+		HWR_StoreWallRange(0, 1);
+		return;
+	}
+
+	// Window.
+	if (gr_backsector->ceilingheight != gr_frontsector->ceilingheight ||
+	    gr_backsector->floorheight != gr_frontsector->floorheight)
+	{
+		HWR_StoreWallRange(0, 1);
+		return;
+	}
+
+	// Reject empty lines used for triggers and special events.
+	// Identical floor and ceiling on both sides,
+	//  identical light levels on both sides,
+	//  and no middle texture.
+	if (
+#ifdef POLYOBJECTS
+	    !line->polyseg &&
+#endif
+	    gr_backsector->ceilingpic == gr_frontsector->ceilingpic
+	    && gr_backsector->floorpic == gr_frontsector->floorpic
+	    && gr_backsector->lightlevel == gr_frontsector->lightlevel
+	    && gr_curline->sidedef->midtexture == 0
+	    && !gr_backsector->ffloors && !gr_frontsector->ffloors)
+		return;
+
+	HWR_StoreWallRange(0, 1);
+}
+#else
 static void HWR_AddLine(seg_t * line)
 {
 	INT32 x1, x2;
@@ -2498,6 +2769,7 @@ clipsolid:
 		goto clippass;
 	HWR_ClipSolidWallSegment(x1, x2-1);
 }
+#endif // NEWCLIP
 
 // HWR_CheckBBox
 // Checks BSP node/subtree bounding box.
@@ -2511,6 +2783,26 @@ static boolean HWR_CheckBBox(fixed_t *bspcoord)
 	INT32 boxpos, sx1, sx2;
 	fixed_t px1, py1, px2, py2;
 	angle_t angle1, angle2, span, tspan;
+
+	// Hard render-distance cutoff: treat this node's subtree as invisible
+	// once the closest point of its bbox is farther than hw_renderdist from
+	// the viewpoint. Checked first since it's the cheapest possible reject
+	// and skips the angle/clip-list work below entirely for distant nodes.
+	if (cv_hwrenderdist.value > 0)
+	{
+		float vx = FIXED_TO_FLOAT(dup_viewx);
+		float vy = FIXED_TO_FLOAT(dup_viewy);
+		float left = FIXED_TO_FLOAT(bspcoord[BOXLEFT]);
+		float right = FIXED_TO_FLOAT(bspcoord[BOXRIGHT]);
+		float top = FIXED_TO_FLOAT(bspcoord[BOXTOP]);
+		float bottom = FIXED_TO_FLOAT(bspcoord[BOXBOTTOM]);
+		float maxdist = (float)cv_hwrenderdist.value;
+		float dx = (vx < left) ? (left - vx) : (vx > right) ? (vx - right) : 0.0f;
+		float dy = (vy < bottom) ? (bottom - vy) : (vy > top) ? (vy - top) : 0.0f;
+
+		if (dx * dx + dy * dy > maxdist * maxdist)
+			return false;
+	}
 
 	// Find the corners of the box
 	// that define the edges from current viewpoint.
@@ -2535,6 +2827,13 @@ static boolean HWR_CheckBBox(fixed_t *bspcoord)
 	py1 = bspcoord[checkcoord[boxpos][1]];
 	px2 = bspcoord[checkcoord[boxpos][2]];
 	py2 = bspcoord[checkcoord[boxpos][3]];
+
+#ifdef NEWCLIP
+	angle1 = R_PointToAngle(px1, py1);
+	angle2 = R_PointToAngle(px2, py2);
+	(void)sx1; (void)sx2; (void)span; (void)tspan;
+	return gld_clipper_SafeCheckRange(angle2, angle1);
+#else
 
 	// check clip list for an open space
 	angle1 = R_PointToAngle(px1, py1) - dup_viewangle;
@@ -2583,6 +2882,7 @@ static boolean HWR_CheckBBox(fixed_t *bspcoord)
 		return false;
 
 	return HWR_ClipToSolidSegs(sx1, sx2 - 1);
+#endif
 }
 
 #ifdef POLYOBJECTS
@@ -2803,7 +3103,12 @@ static void HWR_Subsector(size_t num)
 		/// \todo fix light, xoffs, yoffs, extracolormap ?
 		ffloor_t * rover;
 
-		R_Prep3DFloors(gr_frontsector);
+		// Note: the sector's FOF lightlist was already rebuilt above (gated
+		// by gr_frontsector->moved) for this exact gr_frontsector earlier in
+		// this function. Calling R_Prep3DFloors() again here is redundant --
+		// it's an O(numlights^2) rebuild with no cheap early-out, and every
+		// subsector belonging to the same FOF-heavy sector would otherwise
+		// redo it once per subsector per frame instead of once per sector.
 		for (rover = gr_frontsector->ffloors;
 			rover; rover = rover->next)
 		{
@@ -3079,6 +3384,7 @@ static void HWR_RenderBSPNode(INT32 bspnum)
 	HWR_RenderBSPNode(bsp->children[side]);
 
 	// Possibly divide back space.
+	// Possibly divide back space.
 	if (HWR_CheckBBox(bsp->bbox[side^1]))
 	{
 		// BP: big hack for a test in lighning ref : 1249753487AB
@@ -3273,7 +3579,15 @@ static void HWR_DrawSprite(gr_vissprite_t *spr)
 	//          sure to do it the right way. So actually, we keep normal sprite
 	//          in memory and we add the md2 model if it exists for that sprite
 
+#ifdef DC_RUNTIME_PROFILE
+	{
+	UINT64 tex_phase_start = timer_us_gettime64();
+#endif
 	gpatch = W_CachePatchNum(spr->patchlumpnum, PU_CACHE);
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sprite_wadcache_us += (UINT32)(timer_us_gettime64() - tex_phase_start);
+	}
+#endif
 
 	// create the sprite billboard
 	//
@@ -3321,6 +3635,10 @@ static void HWR_DrawSprite(gr_vissprite_t *spr)
 	// transform
 	wv = wallVerts;
 
+#ifdef DC_RUNTIME_PROFILE
+	{
+	UINT64 sub_phase_start = timer_us_gettime64();
+#endif
 	for (i = 0; i < 4; i++,wv++)
 	{
 		//look up/down ----TOTAL SUCKS!!!--- do the 2 in one!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
@@ -3334,6 +3652,10 @@ static void HWR_DrawSprite(gr_vissprite_t *spr)
 		wv->y *= ORIGINAL_ASPECT * gr_fovlud;
 		wv->x *= gr_fovlud;
 	}
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sprite_transform_us += (UINT32)(timer_us_gettime64() - sub_phase_start);
+	}
+#endif
 
 	if (spr->flip)
 	{
@@ -3365,7 +3687,15 @@ static void HWR_DrawSprite(gr_vissprite_t *spr)
 	// cache the patch in the graphics card memory
 	//12/12/99: Hurdler: same comment as above (for md2)
 	//Hurdler: 25/04/2000: now support colormap in hardware mode
+#ifdef DC_RUNTIME_PROFILE
+	{
+	UINT64 map_phase_start = timer_us_gettime64();
+#endif
 	HWR_GetMappedPatch(gpatch, spr->colormap);
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sprite_mappedpatch_us += (UINT32)(timer_us_gettime64() - map_phase_start);
+	}
+#endif
 
 	// Draw shadow BEFORE SPRITE.
 	if (cv_shadow.value // Shadows enabled
@@ -3572,6 +3902,10 @@ static void HWR_DrawSprite(gr_vissprite_t *spr)
 
 noshadow:
 
+#ifdef DC_RUNTIME_PROFILE
+	{
+	UINT64 sub_phase_start = timer_us_gettime64();
+#endif
 	// This needs to be AFTER the shadows so that the regular sprites aren't drawn completely black.
 	// sprite lighting by modulating the RGB components
 	/// \todo coloured
@@ -3653,6 +3987,10 @@ noshadow:
 		}
 #endif
 	}
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sprite_lighting_us += (UINT32)(timer_us_gettime64() - sub_phase_start);
+	}
+#endif
 
 	/// \todo do the test earlier
 	if (!cv_grmd2.value || (md2_models[spr->mobj->sprite].scale < 0.0f))
@@ -3675,7 +4013,15 @@ noshadow:
 			blend = PF_Translucent|PF_Occlude;
 		}
 
+#ifdef DC_RUNTIME_PROFILE
+		{
+		UINT64 draw_phase_start = timer_us_gettime64();
+#endif
 		HWD.pfnDrawPolygon(&Surf, wallVerts, 4, blend|PF_Modulated|PF_Clip);
+#ifdef DC_RUNTIME_PROFILE
+		dc_hwr_profile.sprite_draw_us += (UINT32)(timer_us_gettime64() - draw_phase_start);
+		}
+#endif
 	}
 }
 
@@ -3786,52 +4132,36 @@ static inline void HWR_DrawPrecipitationSprite(gr_vissprite_t *spr)
 // --------------------------------------------------------------------------
 static gr_vissprite_t gr_vsprsortedhead;
 
+static int HWR_CompareVisSprites(const void *left, const void *right)
+{
+	const gr_vissprite_t *a = left;
+	const gr_vissprite_t *b = right;
+
+	if (a->tz < b->tz)
+		return 1;
+	if (a->tz > b->tz)
+		return -1;
+	return 0;
+}
+
 static void HWR_SortVisSprites(void)
 {
 	size_t i, count;
-	gr_vissprite_t *ds;
-	gr_vissprite_t *best = NULL;
-	gr_vissprite_t unsorted;
-	float bestdist;
 
 	count = gr_vissprite_p - gr_vissprites;
-
-	unsorted.next = unsorted.prev = &unsorted;
-
 	if (!count)
 		return;
 
-	for (ds = gr_vissprites; ds < gr_vissprite_p; ds++)
-	{
-		ds->next = ds+1;
-		ds->prev = ds-1;
-	}
-
-	gr_vissprites[0].prev = &unsorted;
-	unsorted.next = &gr_vissprites[0];
-	(gr_vissprite_p-1)->next = &unsorted;
-	unsorted.prev = gr_vissprite_p-1;
-
-	// pull the vissprites out by scale
-	gr_vsprsortedhead.next = gr_vsprsortedhead.prev = &gr_vsprsortedhead;
+	qsort(gr_vissprites, count, sizeof *gr_vissprites, HWR_CompareVisSprites);
 	for (i = 0; i < count; i++)
 	{
-		bestdist = ZCLIP_PLANE-1;
-		for (ds = unsorted.next; ds != &unsorted; ds = ds->next)
-		{
-			if (ds->tz > bestdist)
-			{
-				bestdist = ds->tz;
-				best = ds;
-			}
-		}
-		best->next->prev = best->prev;
-		best->prev->next = best->next;
-		best->next = &gr_vsprsortedhead;
-		best->prev = gr_vsprsortedhead.prev;
-		gr_vsprsortedhead.prev->next = best;
-		gr_vsprsortedhead.prev = best;
+		gr_vissprites[i].prev = i ? &gr_vissprites[i - 1] : &gr_vsprsortedhead;
+		gr_vissprites[i].next = i + 1 < count
+			? &gr_vissprites[i + 1] : &gr_vsprsortedhead;
 	}
+
+	gr_vsprsortedhead.next = &gr_vissprites[0];
+	gr_vsprsortedhead.prev = &gr_vissprites[count - 1];
 }
 
 // A drawnode is something that points to a 3D floor, 3D side, or masked
@@ -3892,6 +4222,7 @@ typedef struct gr_drawnode_s
 } gr_drawnode_t;
 
 static INT32 drawcount = 0;
+static fixed_t hwr_sort_viewz;
 
 #define MAX_TRANSPARENTFLOOR 512
 
@@ -3918,38 +4249,65 @@ void HWR_AddTransparentFloor(lumpnum_t lumpnum, extrasubsector_t *xsub,
 	numplanes++;
 }
 
+static INT32 HWR_DrawNodeCount(const gr_drawnode_t *node)
+{
+	return node->plane ? node->plane->drawcount : node->wall->drawcount;
+}
+
+static int HWR_CompareDrawNodes(const void *left, const void *right)
+{
+	const gr_drawnode_t *a = left;
+	const gr_drawnode_t *b = right;
+	INT32 a_count = HWR_DrawNodeCount(a);
+	INT32 b_count = HWR_DrawNodeCount(b);
+
+	if (a_count < b_count)
+		return 1;
+	if (a_count > b_count)
+		return -1;
+	return 0;
+}
+
+static int HWR_CompareDrawNodePlanes(const void *left, const void *right)
+{
+	const gr_drawnode_t *a = left;
+	const gr_drawnode_t *b = right;
+	fixed_t a_distance = ABS(a->plane->fixedheight - hwr_sort_viewz);
+	fixed_t b_distance = ABS(b->plane->fixedheight - hwr_sort_viewz);
+
+	if (a_distance < b_distance)
+		return 1;
+	if (a_distance > b_distance)
+		return -1;
+	return 0;
+}
+
 //
 // HWR_CreateDrawNodes
 // Creates and sorts a list of drawnodes for the scene being rendered.
 static void HWR_CreateDrawNodes(void)
 {
-	UINT32 i = 0, p = 0, prev = 0, loop;
-	const fixed_t pviewz = dup_viewz;
+	UINT32 i = 0, p = 0;
+	const size_t count = numplanes + numwalls;
+	size_t run_start = 0;
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.drawnode_count += (UINT32)count;
+#endif
 
 	// Dump EVERYTHING into a huge drawnode list. Then we'll sort it!
-	// Could this be optimized into _AddTransparentWall/_AddTransparentPlane?
-	// Hell yes! But sort algorithm must be modified to use a linked list.
-	gr_drawnode_t *sortnode = Z_Calloc((sizeof(planeinfo_t)*numplanes)
-									+ (sizeof(wallinfo_t)*numwalls)
-									,PU_STATIC, NULL);
-	// todo:
-	// However, in reality we shouldn't be re-copying and shifting all this information
-	// that is already lying around. This should all be in some sort of linked list or lists. -Jazz
-	size_t *sortindex = Z_Calloc(sizeof(size_t) * (numplanes + numwalls), PU_STATIC, NULL);
-
-	// If true, swap the draw order.
-	boolean shift = false;
+	gr_drawnode_t *sortnode = Z_Malloc(sizeof *sortnode * count,
+		PU_STATIC, NULL);
 
 	for (i = 0; i < numplanes; i++, p++)
 	{
 		sortnode[p].plane = &planeinfo[i];
-		sortindex[p] = p;
+		sortnode[p].wall = NULL;
 	}
 
 	for (i = 0; i < numwalls; i++, p++)
 	{
+		sortnode[p].plane = NULL;
 		sortnode[p].wall = &wallinfo[i];
-		sortindex[p] = p;
 	}
 
 	// p is the number of stuff to sort
@@ -3959,86 +4317,51 @@ static void HWR_CreateDrawNodes(void)
 	// through the lists of masked textures and
 	// translucent ffloors being drawn.
 
-	// This is a bubble sort! Wahoo!
-
-	// Stuff is sorted:
-	//      sortnode[sortindex[0]]   = farthest away
-	//      sortnode[sortindex[p-1]] = closest
-	// "i" should be closer. "prev" should be further.
-	// The lower drawcount is, the further it is from the screen.
-
-	for (loop = 0; loop < p; loop++)
+	qsort(sortnode, count, sizeof *sortnode, HWR_CompareDrawNodes);
+	hwr_sort_viewz = dup_viewz;
+	while (run_start < count)
 	{
-		for (i = 1; i < p; i++)
+		size_t run_end;
+
+		if (!sortnode[run_start].plane)
 		{
-			prev = i-1;
-			if (sortnode[sortindex[i]].plane)
-			{
-				// What are we comparing it with?
-				if (sortnode[sortindex[prev]].plane)
-				{
-					// Plane (i) is further away than plane (prev)
-					if (ABS(sortnode[sortindex[i]].plane->fixedheight - pviewz) > ABS(sortnode[sortindex[prev]].plane->fixedheight - pviewz))
-						shift = true;
-				}
-				else if (sortnode[sortindex[prev]].wall)
-				{
-					// Plane (i) is further than wall (prev)
-					if (sortnode[sortindex[i]].plane->drawcount > sortnode[sortindex[prev]].wall->drawcount)
-						shift = true;
-				}
-			}
-			else if (sortnode[sortindex[i]].wall)
-			{
-				// What are we comparing it with?
-				if (sortnode[sortindex[prev]].plane)
-				{
-					// Wall (i) is further than plane(prev)
-					if (sortnode[sortindex[i]].wall->drawcount > sortnode[sortindex[prev]].plane->drawcount)
-						shift = true;
-				}
-				else if (sortnode[sortindex[prev]].wall)
-				{
-					// Wall (i) is further than wall (prev)
-					if (sortnode[sortindex[i]].wall->drawcount > sortnode[sortindex[prev]].wall->drawcount)
-						shift = true;
-				}
-			}
+			run_start++;
+			continue;
+		}
 
-			if (shift)
-			{
-				size_t temp;
-
-				temp = sortindex[prev];
-				sortindex[prev] = sortindex[i];
-				sortindex[i] = temp;
-
-				shift = false;
-			}
-
-		} //i++
-	} // loop++
+		for (run_end = run_start + 1;
+			run_end < count && sortnode[run_end].plane; run_end++)
+			;
+		if (run_end - run_start > 1)
+			qsort(sortnode + run_start, run_end - run_start,
+				sizeof *sortnode, HWR_CompareDrawNodePlanes);
+		run_start = run_end;
+	}
 
 	HWD.pfnSetTransform(&atransform);
 	// Okay! Let's draw it all! Woo!
-	for (i = 0; i < p; i++)
+	for (i = 0; i < count; i++)
 	{
-		if (sortnode[sortindex[i]].plane)
+		if (sortnode[i].plane)
 		{
 			// We aren't traversing the BSP tree, so make gr_frontsector null to avoid crashes.
 			gr_frontsector = NULL;
 
-			if (!(sortnode[sortindex[i]].plane->blend & PF_NoTexture))
-				HWR_GetFlat(sortnode[sortindex[i]].plane->lumpnum);
-			HWR_RenderPlane(NULL, sortnode[sortindex[i]].plane->xsub, sortnode[sortindex[i]].plane->fixedheight, sortnode[sortindex[i]].plane->blend, sortnode[sortindex[i]].plane->lightlevel,
-				sortnode[sortindex[i]].plane->lumpnum, sortnode[sortindex[i]].plane->FOFSector, sortnode[sortindex[i]].plane->alpha, sortnode[sortindex[i]].plane->fogplane, sortnode[sortindex[i]].plane->planecolormap);
+			if (!(sortnode[i].plane->blend & PF_NoTexture))
+				HWR_GetFlat(sortnode[i].plane->lumpnum);
+			HWR_RenderPlane(NULL, sortnode[i].plane->xsub,
+				sortnode[i].plane->fixedheight, sortnode[i].plane->blend,
+				sortnode[i].plane->lightlevel, sortnode[i].plane->lumpnum,
+				sortnode[i].plane->FOFSector, sortnode[i].plane->alpha,
+				sortnode[i].plane->fogplane, sortnode[i].plane->planecolormap);
 		}
-		else if (sortnode[sortindex[i]].wall)
+		else if (sortnode[i].wall)
 		{
-			if (!(sortnode[sortindex[i]].wall->blend & PF_NoTexture))
-				HWR_GetTexture(sortnode[sortindex[i]].wall->texnum);
-			HWR_RenderWall(sortnode[sortindex[i]].wall->wallVerts, &sortnode[sortindex[i]].wall->Surf, sortnode[sortindex[i]].wall->blend, sortnode[sortindex[i]].wall->fogwall,
-				sortnode[sortindex[i]].wall->lightlevel, sortnode[sortindex[i]].wall->wallcolormap);
+			if (!(sortnode[i].wall->blend & PF_NoTexture))
+				HWR_GetTexture(sortnode[i].wall->texnum);
+			HWR_RenderWall(sortnode[i].wall->wallVerts, &sortnode[i].wall->Surf,
+				sortnode[i].wall->blend, sortnode[i].wall->fogwall,
+				sortnode[i].wall->lightlevel, sortnode[i].wall->wallcolormap);
 		}
 	}
 
@@ -4047,7 +4370,6 @@ static void HWR_CreateDrawNodes(void)
 
 	// No mem leaks, please.
 	Z_Free(sortnode);
-	Z_Free(sortindex);
 }
 
 #endif
@@ -4088,6 +4410,9 @@ static void HWR_DrawSprites(void)
 // --------------------------------------------------------------------------
 static void HWR_DrawMD2S(void)
 {
+	if (!cv_grmd2.value)
+		return;
+
 	if (gr_vissprite_p > gr_vissprites)
 	{
 		gr_vissprite_t *spr;
@@ -4347,6 +4672,14 @@ static void HWR_ProjectSprite(mobj_t *thing)
 	tx += FIXED_TO_FLOAT(spritecachedinfo[lumpoff].width);
 	x2 = gr_windowcenterx + (tx * gr_centerx / tz);
 
+	if (x2 <= gr_viewwindowx
+		|| tr_x >= gr_viewwindowx + gr_viewwidth)
+		return;
+#ifdef DC
+	if (x2 - tr_x < 2.0f)
+		return;
+#endif
+
 	//
 	// store information in a vissprite
 	//
@@ -4592,11 +4925,120 @@ void HWR_SetViewSize(void)
 }
 
 // ==========================================================================
+// HWR_GetSkyAverageColor
+//
+// Approximates the average color of the current sky texture by sampling a
+// sparse grid of its pixels. Used to tint the render-distance depth fog so
+// the hard hw_renderdist BSP cutoff blends into the sky instead of fading
+// to black. Only the first patch is sampled (skies are practically always
+// single-patch), which is fine for a rough fog tint.
+// ==========================================================================
+static RGBA_t HWR_GetSkyAverageColor(void)
+{
+	RGBA_t color;
+	UINT32 accumr = 0, accumg = 0, accumb = 0, samples = 0;
+	texture_t *texture;
+	const patch_t *patch;
+	INT32 x, colstep;
+
+	color.s.red = color.s.green = color.s.blue = 0x00;
+	color.s.alpha = 0xFF;
+
+	if (skytexture < 0 || skytexture >= (INT32)numtextures)
+		return color;
+
+	texture = textures[skytexture];
+	if (!texture->patchcount)
+		return color;
+
+	patch = (const patch_t *)W_CacheLumpNum(texture->patches[0].patch, PU_CACHE);
+	if (!patch || !SHORT(patch->width) || !SHORT(patch->height))
+		return color;
+
+	colstep = max(1, SHORT(patch->width) / 32);
+	for (x = 0; x < SHORT(patch->width); x += colstep)
+	{
+		const column_t *column = (const column_t *)((const UINT8 *)patch + LONG(patch->columnofs[x]));
+
+		while (column->topdelta != 0xff)
+		{
+			const UINT8 *source = (const UINT8 *)column + 3;
+			INT32 count = column->length;
+			INT32 rowstep = max(1, count / 4);
+			INT32 i;
+
+			for (i = 0; i < count; i += rowstep)
+			{
+				RGBA_t pixel = pLocalPalette[source[i]];
+				accumr += pixel.s.red;
+				accumg += pixel.s.green;
+				accumb += pixel.s.blue;
+				samples++;
+			}
+
+			column = (const column_t *)((const UINT8 *)column + column->length + 4);
+		}
+	}
+
+	if (samples)
+	{
+		color.s.red = (UINT8)(accumr / samples);
+		color.s.green = (UINT8)(accumg / samples);
+		color.s.blue = (UINT8)(accumb / samples);
+	}
+
+	return color;
+}
+
+// ==========================================================================
 //
 // ==========================================================================
 void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 {
 	const float fpov = FIXED_TO_FLOAT(cv_grfov.value+player->fovadd);
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 phase_start = timer_us_gettime64();
+#endif
+	// Keep the driver's depth-fog table (masks the hw_renderdist BSP
+	// cutoff) in sync. Cheap: the driver only rebuilds the table when this
+	// value actually changes.
+	// gr_fog toggles this distance fog; 0 disables it.
+	HWD.pfnSetSpecialState(HWD_SET_RENDERDIST, cv_grfog.value ? cv_hwrenderdist.value : 0);
+
+	// Tint that fog to match the current sky, so the cutoff blends into
+	// the horizon instead of fading to black. Only recomputed when the
+	// sky texture actually changes (i.e. on level load).
+	{
+		static INT32 lastfogskytexture = -1;
+
+		if (skytexture != lastfogskytexture)
+		{
+			RGBA_t skycolor = HWR_GetSkyAverageColor();
+			HWD.pfnSetSpecialState(HWD_SET_RENDERDIST_FOGCOLOR,
+				(skycolor.s.red*0x10000)+(skycolor.s.green*0x100)+skycolor.s.blue);
+			lastfogskytexture = skytexture;
+		}
+	}
+
+#ifdef DC_PVR
+	// Dreamcast has 16MB of system RAM, but the *usable heap* is much
+	// smaller: the executable's own code/data/bss and the kernel's reserved
+	// stack eat several MB, leaving a real ceiling around ~9.2-9.3MB
+	// (confirmed via mallinfo() diagnostics), shared by every subsystem.
+	// The decoded-patch "L2 cache" (PU_HWRCACHE, see hw_cache.c) can grow
+	// large during exploration/combat as more sprite/wall/flat variants are
+	// seen. If it's left unchecked, the heap eventually runs out and
+	// z_zone's xm() panic-purges *every* purgeable tag in one shot -- wiping
+	// the whole decoded-patch cache across the entire WAD directory at once,
+	// so the next frame has to re-decode every visible patch from scratch
+	// (seen as 90-140ms "sprite_wadcache" stalls in profiling). Evicting
+	// PU_HWRCACHE proactively, in small increments, well below that ceiling
+	// avoids the catastrophic all-at-once wipe -- and the emergency purge
+	// path it replaces, which can also outright crash if the retried
+	// malloc() still fails afterwards.
+	HWR_EvictExcessPatchCache();
+#endif
+
 	{
 		// do we really need to save player (is it not the same)?
 		player_t *saved_player = stplyr;
@@ -4650,6 +5092,9 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 	atransform.fovyangle = fpov; // Tails
 	atransform.splitscreen = splitscreen;
 	gr_fovlud = (float)(1.0l/tan((double)(fpov*M_PIl/360l)));
+#ifdef NEWCLIP
+	gr_frustumangle = gld_FrustumAngle(aimingangle, fpov, ORIGINAL_ASPECT);
+#endif
 
 	//------------------------------------------------------------------------
 	HWR_ClearView();
@@ -4716,8 +5161,16 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 		HWD.pfnSetSpecialState(HWD_SET_FOG_MODE, 0); // Turn it off
 		*/
 
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.setup_us += (UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
+#endif
 	if (drawsky)
 		HWR_DrawSkyBackground(player);
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sky_us += (UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
+#endif
 
 	//Hurdler: it doesn't work in splitscreen mode
 	drawsky = splitscreen;
@@ -4734,8 +5187,10 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 	HWD.pfnSetTransform(&atransform);
 
 	validcount++;
-
 	HWR_RenderBSPNode((INT32)numnodes-1);
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.bsp_us += (UINT32)(timer_us_gettime64() - phase_start);
+#endif
 
 	// Make a viewangle int so we can render things based on mouselook
 	if (player == &players[consoleplayer])
@@ -4743,9 +5198,24 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 	else if (splitscreen && player == &players[secondarydisplayplayer])
 		viewangle = localaiming2;
 
+#ifndef NEWCLIP
 	// Handle stuff when you are looking farther up or down.
-	if ((aimingangle || cv_grfov.value+player->fovadd > 90*FRACUNIT))
+	// NOTE: this brute-forces up to 3 extra full BSP traversals (at +90/+180/+270
+	// view angle) to catch geometry that the flat angle-column FOV clip window
+	// (gr_viewangletox) misses once the camera is pitched. Chasecam constantly
+	// nudges aimingangle by tiny amounts even on flat ground (see the "dist>>3"
+	// smoothing in P_MoveChaseCamera), so gate this on a small dead-zone
+	// (ANG10) instead of any nonzero aimingangle -- a few degrees of pitch
+	// can't reveal anything outside the normal clip window anyway.
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
+	if ((((INT32)aimingangle > (INT32)ANG10 || (INT32)aimingangle < -(INT32)ANG10)
+		|| cv_grfov.value+player->fovadd > 90*FRACUNIT))
 	{
+#ifdef DC_RUNTIME_PROFILE
+		dc_hwr_profile.aimpass_count++;
+#endif
 		dup_viewangle += ANGLE_90;
 		HWR_ClearClipSegs();
 		HWR_RenderBSPNode((INT32)numnodes-1); //left
@@ -4763,11 +5233,20 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 
 		dup_viewangle += ANGLE_90;
 	}
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.aimpass_us += (UINT32)(timer_us_gettime64() - phase_start);
+#endif
+#endif
 
 	// Check for new console commands.
 	NetUpdate();
 
 	// Draw MD2 and sprites
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+	dc_hwr_profile.sprite_count +=
+		(UINT32)(gr_vissprite_p - gr_vissprites);
+#endif
 #ifdef SORTING
 	HWR_SortVisSprites();
 #endif
@@ -4781,6 +5260,10 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 #ifdef NEWCORONAS
 	//Hurdler: they must be drawn before translucent planes, what about gl fog?
 	HWR_DrawCoronas();
+#endif
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.sprites_us += (UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
 #endif
 
 #ifdef SORTING
@@ -4800,10 +5283,17 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 		HWD.pfnSetTransform(NULL);
 	}
 #endif
+#ifdef DC_RUNTIME_PROFILE
+	dc_hwr_profile.transparent_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+	dc_hwr_profile.frame_count++;
+#endif
 
+#ifndef DC_PVR
 	// put it off for menus etc
 	if (cv_grfog.value)
 		HWD.pfnSetSpecialState(HWD_SET_FOG_MODE, 0);
+#endif
 
 #ifdef SHUFFLE
 	HWR_DoPostProcessor();
@@ -4824,43 +5314,6 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 // ==========================================================================
 
 /// \author faB
-
-static UINT32 atohex(const char *s)
-{
-	INT32 iCol;
-	const char *sCol;
-	char cCol;
-	INT32 i;
-
-	if (strlen(s)<6)
-		return 0;
-
-	iCol = 0;
-	sCol = s;
-	for (i = 0; i < 6; i++, sCol++)
-	{
-		iCol <<= 4;
-		cCol = *sCol;
-		if (cCol >= '0' && cCol <= '9')
-			iCol |= cCol - '0';
-		else
-		{
-			if (cCol >= 'F')
-				cCol -= 'a' - 'A';
-			if (cCol >= 'A' && cCol <= 'F')
-				iCol = iCol | (cCol - 'A' + 10);
-		}
-	}
-	//CONS_Printf("col %x\n", iCol);
-	return iCol;
-}
-
-static void HWR_FoggingOn(void)
-{
-	HWD.pfnSetSpecialState(HWD_SET_FOG_COLOR, atohex(cv_grfogcolor.string));
-	HWD.pfnSetSpecialState(HWD_SET_FOG_DENSITY, cv_grfogdensity.value);
-	HWD.pfnSetSpecialState(HWD_SET_FOG_MODE, 1);
-}
 
 // ==========================================================================
 //                                                         3D ENGINE COMMANDS
@@ -4894,10 +5347,20 @@ static void Command_GrStats_f(void)
 void HWR_AddCommands(void)
 {
 	CV_RegisterVar(&cv_grmd2);
+	CV_RegisterVar(&cv_hwrenderdist);
 	CV_RegisterVar(&cv_grfov);
 	CV_RegisterVar(&cv_grfogdensity);
 	CV_RegisterVar(&cv_grfiltermode);
 	CV_RegisterVar(&cv_granisotropicmode);
+#ifdef DC_PVR
+	CV_RegisterVar(&cv_grmipmaps);
+	cv_grrefreshrate.defaultvalue =
+		flashrom_get_region() == FLASHROM_REGION_EUROPE ? "50Hz" : "60Hz";
+	CV_RegisterVar(&cv_grrefreshrate);
+	CV_RegisterVar(&cv_grhalfrate);
+	CV_RegisterVar(&cv_grresolution);
+	CV_RegisterVar(&cv_grscreensize);
+#endif
 	CV_RegisterVar(&cv_grcorrecttricks);
 	CV_RegisterVar(&cv_grsolvetjoin);
 }
@@ -4948,7 +5411,17 @@ void HWR_Startup(void)
 	}
 
 	if (rendermode == render_opengl)
+#ifdef DC_PVR
+		// The PVR driver uploads 8-bit indexed graphics straight into its
+		// paletted texture format (CLUT bank 1 makes the chromakey index
+		// transparent), so keep patches and wall textures palette-indexed:
+		// a plain byte-copy upload, half the VRAM of 16-bit and a quarter
+		// of the host RAM of RGBA. Expanding to RGBA and back down to
+		// ARGB4444 cost ~1.4us/pixel (~23ms per 128x128 sprite) mid-frame.
+		textureformat = patchformat = GR_TEXFMT_P_8;
+#else
 		textureformat = patchformat = GR_RGBA;
+#endif
 
 	startupdone = true;
 }
@@ -5203,10 +5676,14 @@ INT32 HWR_GetTextureUsed(void)
 #ifdef SHUFFLE
 void HWR_DoPostProcessor(void)
 {
+#ifndef DC_PVR
 	// Capture the screen for intermission and screen waving
 	if(gamestate != GS_INTERMISSION)
 		HWD.pfnMakeScreenTexture();
+#endif
 
+#ifndef DC_PVR
+	// PVR's PostImgRedraw is a no-op, so skip the wave-grid math on Dreamcast.
 	if (postimgtype == postimg_water || postimgtype == postimg_heat)
 	{
 		// 10 by 10 grid. 2 coordinates (xy)
@@ -5261,6 +5738,7 @@ void HWR_DoPostProcessor(void)
 		}
 		HWD.pfnPostImgRedraw(v);
 	}
+#endif
 
 	// Armageddon Blast Flash!
 	// Could this even be considered postprocessor?

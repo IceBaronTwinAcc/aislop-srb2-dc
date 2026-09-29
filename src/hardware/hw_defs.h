@@ -166,6 +166,8 @@ enum ETextureFlags
 	TF_WRAPXY      = TF_WRAPY|TF_WRAPX, // very common so use alias is more easy
 	TF_CHROMAKEYED = 0x00000010,
 	TF_TRANSPARENT = 0x00000040,        // texture with some alpha == 0
+	TF_MIPMAPPABLE = 0x00000080,        // level wall/flat: may get a mipmap chain
+	TF_OPAQUE      = 0x00000100,        // checked for holes (see TF_TRANSPARENT) and has none
 };
 
 #ifdef TODO
@@ -205,6 +207,13 @@ enum hwdsetspecialstate
 	HWD_SET_PALETTECOLOR,
 	HWD_SET_TEXTUREFILTERMODE,
 	HWD_SET_TEXTUREANISOTROPICMODE,
+	HWD_SET_RENDERDIST,
+	HWD_SET_RENDERDIST_FOGCOLOR,
+	HWD_SET_MIPMAPS,
+	HWD_SET_REFRESHRATE,
+	HWD_SET_HALFRATE,
+	HWD_SET_RESOLUTION,
+	HWD_SET_SCREENSIZE,
 	HWD_NUMSTATE
 };
 

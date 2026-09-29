@@ -58,6 +58,7 @@
 
 void Z_Init(void);
 void Z_FreeTags(INT32 lowtag, INT32 hightag);
+void Z_FreeToTarget(INT32 tag, size_t target_bytes);
 void Z_CheckMemCleanup(void);
 void Z_CheckHeap(INT32 i);
 #ifdef PARANOIA

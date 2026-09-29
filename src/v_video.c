@@ -47,6 +47,8 @@ static CV_PossibleValue_t gamma_cons_t[] = {{0, "MIN"}, {4, "MAX"}, {0, NULL}};
 static void CV_usegamma_OnChange(void);
 
 consvar_t cv_ticrate = {"vid_ticrate", "Off", 0, ticrate_cons_t, NULL, 0, NULL, NULL, 0, 0, NULL};
+// Counts frames actually presented, unlike vid_ticrate which tracks game tics.
+consvar_t cv_fpsmeter = {"vid_fpsmeter", "Off", 0, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
 consvar_t cv_usegamma = {"gamma", "0", CV_SAVE|CV_CALL, gamma_cons_t, CV_usegamma_OnChange, 0, NULL, NULL, 0, 0, NULL};
 
 consvar_t cv_allcaps = {"allcaps", "Off", 0, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
@@ -163,10 +165,18 @@ RGBA_t *pLocalPalette = NULL;
 // keep a copy of the palette so that we can get the RGB value for a color index at any time.
 static void LoadPalette(const char *lumpname)
 {
+	static lumpnum_t loadedlump = LUMPERROR;
+	static INT32 loadedgamma = -1;
 	const UINT8 *usegamma = gammatable[cv_usegamma.value];
 	lumpnum_t lumpnum = W_GetNumForName(lumpname);
 	size_t i, palsize = W_LumpLength(lumpnum)/3;
 	UINT8 *pal;
+
+	// Every level load resets the palette; don't re-read it from disc.
+	if (pLocalPalette && lumpnum == loadedlump && cv_usegamma.value == loadedgamma)
+		return;
+	loadedlump = lumpnum;
+	loadedgamma = cv_usegamma.value;
 
 	Z_Free(pLocalPalette);
 

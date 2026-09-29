@@ -100,7 +100,11 @@
 #include "../hardware/hw_drv.h"
 // For dynamic referencing of HW rendering functions
 #include "hwsym_sdl.h"
+#ifdef DC_PVR
+#include "SRB2DC/pvr_srb2.h"
+#else
 #include "ogl_sdl.h"
+#endif
 #endif
 
 #ifdef HAVE_FILTER
@@ -123,12 +127,20 @@ static INT32 numVidModes = -1;
 */
 static char vidModeName[33][32]; // allow 33 different modes
 
+#if defined(DC_PVR) || defined(DC_GLDC)
+rendermode_t rendermode=render_opengl;
+#else
 rendermode_t rendermode=render_soft;
+#endif
 
 boolean highcolor = false;
 
 // synchronize page flipping with screen refresh
-#if defined(DC) || (defined(GP2X) && !defined(HAVE_GP2XSDL))
+#if defined(DC_PVR)
+// The PVR renderer flips at vertical blank when on, and immediately (with
+// tearing) when off.
+consvar_t cv_vidwait = {"vid_wait", "On", CV_SAVE, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
+#elif defined(DC) || (defined(GP2X) && !defined(HAVE_GP2XSDL))
 consvar_t cv_vidwait = {"vid_wait", "Off", CV_SAVE, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
 #else
 consvar_t cv_vidwait = {"vid_wait", "On", CV_SAVE, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
@@ -150,7 +162,7 @@ static SDL_bool disable_mouse = SDL_FALSE;
 static      INT32          firstEntry = 0;
 
 // SDL vars
-#ifndef HWRENDER //[segabor] !!! I had problem compiling this source with gcc 3.3
+#if !defined(HWRENDER) || defined(DC_PVR) //[segabor] !!! I had problem compiling this source with gcc 3.3
 static      SDL_Surface *vidSurface = NULL;
 #endif
 static      SDL_Surface *bufSurface = NULL;
@@ -1056,6 +1068,10 @@ void I_GetEvent(void)
 				else if (inputEvent.type == SDL_KEYDOWN)
 					event.type = ev_keydown;
 				else break;
+				// The Dreamcast pad's keyboard emulation sends SDLK_UNKNOWN
+				// for buttons that are left unmapped; don't treat it as a key.
+				if (inputEvent.key.keysym.sym == SDLK_UNKNOWN)
+					break;
 				event.data1 = SDLatekey(inputEvent.key.keysym.sym);
 				if (event.data1) D_PostEvent(&event);
 				break;
@@ -1265,11 +1281,17 @@ void I_OsPolling(void)
 //
 void I_UpdateNoBlit(void)
 {
+#ifndef DC_PVR
 	if (!vidSurface)
 		return;
+#endif
 #ifdef HWRENDER
 	if (rendermode != render_soft)
+#ifdef DC_PVR
+		PVR_FinishUpdate(cv_vidwait.value);
+#else
 		OglSdlFinishUpdate(cv_vidwait.value);
+#endif
 	else
 #endif
 	if (vidSurface->flags&SDL_DOUBLEBUF)
@@ -1302,7 +1324,7 @@ static void displayticrate(fixed_t value)
 	if (value == 1 || value == 3)
 	{
 		char s[11];
-		sprintf(s, "FPS: %d/%u", OLDTICRATE-tics+1, OLDTICRATE);
+		sprintf(s, "TPS: %d/%u", OLDTICRATE-tics+1, OLDTICRATE);
 		V_DrawString(BASEVIDWIDTH - V_StringWidth(s), BASEVIDHEIGHT-ST_HEIGHT+24, V_YELLOWMAP, s);
 	}
 	if (value == 1)
@@ -1355,6 +1377,58 @@ static void displayticrate(fixed_t value)
 #undef SCALE
 #undef PUTDOT
 
+// Averages the number of frames actually presented over roughly a second.
+static void displayfps(void)
+{
+	static UINT32 lastms = 0, frames = 0, fps10 = 0;
+#ifdef DC_PVR
+	static pvr_ta_stats_t ta;
+#endif
+	const UINT32 now = SDL_GetTicks();
+	INT32 y = BASEVIDHEIGHT-ST_HEIGHT+24;
+	char s[32];
+
+	frames++;
+	if (!lastms || now - lastms > 2000)
+	{
+		// First sample, or the meter was just turned back on.
+		lastms = now;
+		frames = 0;
+	}
+	else if (now - lastms >= 1000)
+	{
+		fps10 = frames * 10000 / (now - lastms);
+		lastms = now;
+		frames = 0;
+#ifdef DC_PVR
+		PVR_GetTAStats(&ta);
+#endif
+	}
+
+	if (cv_ticrate.value == 1 || cv_ticrate.value == 3)
+		y -= 8;
+	sprintf(s, "FPS: %u.%u", (unsigned)(fps10/10), (unsigned)(fps10%10));
+	V_DrawString(BASEVIDWIDTH - V_StringWidth(s), y, V_YELLOWMAP, s);
+#ifdef DC_PVR
+	// TA vertex/object pointer buffer peaks and error counts (real hardware
+	// only). The second line counts errors in the last second:
+	// I = ISP cache overflow while rendering, P = vertex buffer full,
+	// O = object pointer buffer full, E = input error, F = input FIFO
+	// overflow.
+	y -= 8;
+	sprintf(s, "TA: V%u/%uK O%u/%uK", (unsigned)ta.vertex_peak_kb,
+		(unsigned)ta.vertex_size_kb, (unsigned)ta.opb_peak_kb, (unsigned)ta.opb_size_kb);
+	V_DrawString(BASEVIDWIDTH - V_StringWidth(s), y, V_YELLOWMAP, s);
+	if (ta.errors[0] || ta.errors[1] || ta.errors[2] || ta.errors[3] || ta.errors[4])
+	{
+		y -= 8;
+		sprintf(s, "I%u P%u O%u E%u F%u", (unsigned)ta.errors[0], (unsigned)ta.errors[1],
+			(unsigned)ta.errors[2], (unsigned)ta.errors[3], (unsigned)ta.errors[4]);
+		V_DrawString(BASEVIDWIDTH - V_StringWidth(s), y, 0, s);
+	}
+#endif
+}
+
 // I_SkipFrame
 //
 // Returns true if it thinks we can afford to skip this frame
@@ -1364,7 +1438,11 @@ static inline boolean I_SkipFrame(void)
 	static boolean skip = false;
 
 	if (rendermode == render_opengl)
+#if defined(DC_PVR) || defined(DC_GLDC)
+		return false;
+#else
 		return true; //WTH?
+#endif
 
 	if (render_soft != rendermode)
 		return false;
@@ -1404,14 +1482,18 @@ static inline SDL_bool SDLmatchVideoformat(void)
 //
 void I_FinishUpdate(void)
 {
+#ifndef DC_PVR
 	if (!vidSurface)
 		return; //Alam: No software or OpenGl surface
+#endif
 
 	if (I_SkipFrame())
 		return;
 
 	if (cv_ticrate.value)
 		displayticrate(cv_ticrate.value);
+	if (cv_fpsmeter.value)
+		displayfps();
 
 	if (render_soft == rendermode && screens[0])
 	{
@@ -1564,7 +1646,11 @@ void I_FinishUpdate(void)
 #ifdef HWRENDER
 	else
 	{
+#ifdef DC_PVR
+		PVR_FinishUpdate(cv_vidwait.value);
+#else
 		OglSdlFinishUpdate(cv_vidwait.value);
+#endif
 	}
 #endif
 	exposevideo = SDL_FALSE;
@@ -1845,6 +1931,10 @@ INT32 VID_SetMode(INT32 modeNum)
 #ifdef HWRENDER
 		else // (render_soft != rendermode)
 		{
+#ifdef DC_PVR
+			if (!PVR_SetMode(vid.width, vid.height))
+				I_Error("Could not initialize PowerVR video mode\n");
+#else
 			if (!OglSdlSurface(vid.width, vid.height, true))
 			{
 				cv_fullscreen.value = 0;
@@ -1854,6 +1944,7 @@ INT32 VID_SetMode(INT32 modeNum)
 				if (!OglSdlSurface(vid.width, vid.height,false))
 					I_Error("Could not set vidmode: %s\n",SDL_GetError());
 			}
+#endif
 
 			realwidth = (Uint16)vid.width;
 			realheight = (Uint16)vid.height;
@@ -1874,15 +1965,25 @@ INT32 VID_SetMode(INT32 modeNum)
 #ifdef HWRENDER
 		else //(render_soft != rendermode)
 		{
+#ifdef DC_PVR
+			if (!PVR_SetMode(vid.width, vid.height))
+				I_Error("Could not initialize PowerVR video mode\n");
+#else
 			if (!OglSdlSurface(vid.width, vid.height, false))
 				I_Error("Could not set vidmode: %s\n",SDL_GetError());
+#endif
 			realwidth = (Uint16)vid.width;
 			realheight = (Uint16)vid.height;
 		}
 #endif
 	}
 
-	vid.modenum = VID_GetModeForSize(vidSurface->w,vidSurface->h);
+#ifdef DC_PVR
+	if (rendermode != render_soft)
+		vid.modenum = VID_GetModeForSize(vid.width, vid.height);
+	else
+#endif
+		vid.modenum = VID_GetModeForSize(vidSurface->w,vidSurface->h);
 
 	if (render_soft == rendermode)
 	{
@@ -2012,6 +2113,9 @@ void I_StartupGraphics(void)
 		HWD.pfnSetSpecialState  = hwSym("SetSpecialState",NULL);
 		HWD.pfnSetPalette       = hwSym("SetPalette",NULL);
 		HWD.pfnGetTextureUsed   = hwSym("GetTextureUsed",NULL);
+#ifdef DC_PVR
+		HWD.pfnSetTexturePalette = hwSym("SetTexturePalette",NULL);
+#endif
 		HWD.pfnDrawMD2          = hwSym("DrawMD2",NULL);
 		HWD.pfnDrawMD2i         = hwSym("DrawMD2i",NULL);
 		HWD.pfnSetTransform     = hwSym("SetTransform",NULL);
@@ -2040,6 +2144,7 @@ void I_StartupGraphics(void)
 			* We want at least 1 bit R, G, and B,
 			* and at least 16 bpp. Why 1 bit? May be more?
 			*/
+#ifndef DC_PVR
 			SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 1);
 			SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 1);
 			SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 1);
@@ -2047,6 +2152,10 @@ void I_StartupGraphics(void)
 			if (!OglSdlSurface(vid.width, vid.height, (USE_FULLSCREEN)))
 				if (!OglSdlSurface(vid.width, vid.height, !(USE_FULLSCREEN)))
 					rendermode = render_soft;
+#else
+			if (!PVR_SetMode(vid.width, vid.height))
+				rendermode = render_soft;
+#endif
 		}
 		else
 			rendermode = render_soft;
@@ -2117,6 +2226,10 @@ void I_ShutdownGraphics(void)
 		f2xSurface = NULL;
 #endif
 	}
+#ifdef DC_PVR
+	else
+		PVR_Shutdown();
+#endif
 
 	// was graphics initialized anyway?
 	if (!graphics_started)
@@ -2127,7 +2240,7 @@ void I_ShutdownGraphics(void)
 #endif
 	graphics_started = false;
 	CONS_Printf("shut down\n");
-#ifdef HWRENDER
+#if defined(HWRENDER) && !defined(DC_PVR)
 	if (GLUhandle)
 		hwClose(GLUhandle);
 #endif

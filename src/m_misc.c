@@ -496,6 +496,67 @@ void M_SaveConfig(const char *filename)
 	fclose(f);
 }
 
+#ifdef _arch_dreamcast
+/** Writes the configuration to the VMU only if it differs from what is
+  * already there, so leaving menus doesn't rewrite it needlessly.
+  */
+void M_SaveConfigIfChanged(void)
+{
+	static char *saved = NULL;
+	static size_t savedlen = 0;
+	char *text = NULL;
+	size_t len = 0;
+	FILE *f;
+
+	if (!gameconfig_loaded || !strstr(configfile, ".cfg"))
+		return;
+
+	f = open_memstream(&text, &len);
+	if (!f)
+		return;
+	fprintf(f, "// SRB2 configuration file.\n");
+	CV_SaveVariables(f);
+	if (!dedicated) G_SaveKeySetting(f);
+	fclose(f);
+
+	if (!saved)
+	{
+		// Compare against the file loaded at startup.
+		f = fopen(configfile, "rb");
+		if (f)
+		{
+			fseek(f, 0, SEEK_END);
+			savedlen = (size_t)ftell(f);
+			fseek(f, 0, SEEK_SET);
+			saved = malloc(savedlen + 1);
+			if (saved && fread(saved, 1, savedlen, f) != savedlen)
+				savedlen = 0;
+			fclose(f);
+		}
+	}
+
+	if (saved && savedlen == len && !memcmp(saved, text, len))
+	{
+		free(text);
+		return;
+	}
+
+	f = fopen(configfile, "wb");
+	if (!f)
+	{
+		CONS_Printf("Couldn't save game config file %s\n", configfile);
+		free(text);
+		return;
+	}
+	if (fwrite(text, 1, len, f) != len)
+		len = 0; // retry next time
+	fclose(f);
+	free(saved);
+	saved = text;
+	savedlen = len;
+}
+#endif
+
 
 #if NUMSCREENS > 2
 static const char *Newsnapshotfile(const char *pathname, const char *ext)

@@ -1511,8 +1511,8 @@ void S_ResetAdpcmState(void)
     {
         S_sfx[i].adpcm = false;
         S_sfx[i].preload = false;
+        S_sfx[i].adpcm_missing = false;
         S_sfx[i].sfx_handle = SFXHND_INVALID;
-        S_sfx[i].adpcm_path[0] = '\0';
     }
 
     for (i = 0; i < NUMMUSIC; i++)

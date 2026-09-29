@@ -333,8 +333,120 @@ static PFNgluProject pgluProject;
 #undef GL_TEXTURE_MAX_LOD
 #endif
 
+#ifdef DC_GLDC
+static void GLdcGetDoublev(GLenum pname, GLdouble *params)
+{
+	GLfloat values[16];
+	INT32 i;
+
+	glGetFloatv(pname, values);
+	for (i = 0; i < 16; i++)
+		params[i] = values[i];
+}
+
+static void GLdcPerspective(GLdouble fovy, GLdouble aspect, GLdouble zNear, GLdouble zFar)
+{
+	GLdouble ymax = zNear * tan(fovy * 0.0087266462599716479);
+	GLdouble xmax = ymax * aspect;
+
+	glFrustum(-xmax, xmax, -ymax, ymax, zNear, zFar);
+}
+
+static GLint GLdcBuild2DMipmaps(GLenum target, GLint internalFormat,
+	GLsizei width, GLsizei height, GLenum format, GLenum type, const void *data)
+{
+	glTexImage2D(target, 0, internalFormat, width, height, 0, format, type, data);
+	return 0;
+}
+
+static GLint GLdcProject(GLdouble objX, GLdouble objY, GLdouble objZ,
+	const GLdouble *model, const GLdouble *proj, const GLint *view,
+	GLdouble *winX, GLdouble *winY, GLdouble *winZ)
+{
+	GLdouble in[4], eye[4], clip[4];
+	INT32 i;
+
+	in[0] = objX;
+	in[1] = objY;
+	in[2] = objZ;
+	in[3] = 1.0;
+
+	for (i = 0; i < 4; i++)
+		eye[i] = in[0] * model[i] + in[1] * model[4+i]
+			+ in[2] * model[8+i] + in[3] * model[12+i];
+
+	for (i = 0; i < 4; i++)
+		clip[i] = eye[0] * proj[i] + eye[1] * proj[4+i]
+			+ eye[2] * proj[8+i] + eye[3] * proj[12+i];
+
+	if (clip[3] == 0.0)
+		return 0;
+
+	clip[0] /= clip[3];
+	clip[1] /= clip[3];
+	clip[2] /= clip[3];
+	*winX = view[0] + (1.0 + clip[0]) * view[2] / 2.0;
+	*winY = view[1] + (1.0 + clip[1]) * view[3] / 2.0;
+	*winZ = (1.0 + clip[2]) / 2.0;
+	return 1;
+}
+#endif
+
 boolean SetupGLfunc(void)
 {
+#ifdef DC_GLDC
+	pglClearColor = glClearColor;
+	pglClear = glClear;
+	pglColorMask = glColorMask;
+	pglAlphaFunc = glAlphaFunc;
+	pglBlendFunc = glBlendFunc;
+	pglCullFace = glCullFace;
+	pglPolygonMode = glPolygonMode;
+	pglPolygonOffset = glPolygonOffset;
+	pglScissor = glScissor;
+	pglEnable = glEnable;
+	pglDisable = glDisable;
+	pglGetDoublev = GLdcGetDoublev;
+	pglGetIntegerv = glGetIntegerv;
+	pglGetString = glGetString;
+	pglHint = glHint;
+	pglClearDepth = glClearDepth;
+	pglDepthFunc = glDepthFunc;
+	pglDepthMask = glDepthMask;
+	pglDepthRange = glDepthRange;
+	pglMatrixMode = glMatrixMode;
+	pglViewport = glViewport;
+	pglPushMatrix = glPushMatrix;
+	pglPopMatrix = glPopMatrix;
+	pglLoadIdentity = glLoadIdentity;
+	pglRotatef = glRotatef;
+	pglScalef = glScalef;
+	pglTranslatef = glTranslatef;
+	pglBegin = glBegin;
+	pglEnd = glEnd;
+	pglVertex3f = glVertex3f;
+	pglNormal3f = glNormal3f;
+	pglColor4f = glColor4f;
+	pglColor4fv = glColor4fv;
+	pglTexCoord2f = glTexCoord2f;
+	pglShadeModel = glShadeModel;
+	pglLightModelfv = glLightModelfv;
+	pglMaterialfv = glMaterialfv;
+	pglLightfv = glLightfv;
+	pglReadPixels = glReadPixels;
+	pglTexEnvi = glTexEnvi;
+	pglTexParameteri = glTexParameteri;
+	pglTexImage2D = glTexImage2D;
+	pglFogf = glFogf;
+	pglFogfv = glFogfv;
+	pglDeleteTextures = (PFNglDeleteTextures)glDeleteTextures;
+	pglBindTexture = glBindTexture;
+	pglCopyTexImage2D = glCopyTexImage2D;
+	pgluPerspective = GLdcPerspective;
+	pgluBuild2DMipmaps = GLdcBuild2DMipmaps;
+	pgluProject = GLdcProject;
+	return true;
+#else
 #define GETOPENGLFUNC(func, proc) \
 	func = GetGLFunc(#proc); \
 	if (!func) \
@@ -407,6 +519,7 @@ boolean SetupGLfunc(void)
 #undef GETOPENGLFUNC
 
 	return true;
+#endif
 }
 
 // -----------------+
@@ -447,7 +560,14 @@ void SetModelView(GLint w, GLint h)
 
 	// added for new coronas' code (without depth buffer)
 #ifndef MINI_GL_COMPATIBILITY
+#ifdef DC_GLDC
+	viewport[0] = 0;
+	viewport[1] = 0;
+	viewport[2] = w;
+	viewport[3] = h;
+#else
 	pglGetIntegerv(GL_VIEWPORT, viewport);
+#endif
 	pglGetDoublev(GL_PROJECTION_MATRIX, projMatrix);
 #endif
 }
@@ -461,6 +581,9 @@ void SetStates(void)
 	// Bind little white RGBA texture to ID NOTEXTURE_NUM.
 	FUINT Data[8*8];
 	INT32 i;
+#ifdef DC_GLDC
+	GLuint no_texture;
+#endif
 	float LightDiffuse[] = {1.0f, 1.0f, 1.0f, 1.0f};
 	GLfloat LightPos[] = {0.0f, 1.0f, 0.0f, 0.0f};
 
@@ -474,7 +597,11 @@ void SetStates(void)
 #ifndef KOS_GL_COMPATIBILITY
 	pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
+#ifdef DC_GLDC
+	pglAlphaFunc(GL_GREATER, 0.0f);
+#else
 	pglAlphaFunc(GL_NOTEQUAL, 0.0f);
+#endif
 #endif
 	//pglBlendFunc(GL_ONE, GL_ZERO); // copy pixel to frame buffer (opaque)
 	pglEnable(GL_BLEND);           // enable color blending
@@ -482,7 +609,6 @@ void SetStates(void)
 #ifndef KOS_GL_COMPATIBILITY
 	pglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 #endif
-
 	//pglDisable(GL_DITHER);         // faB: ??? (undocumented in OpenGL 1.1)
 	                              // Hurdler: yes, it is!
 	pglEnable(GL_DEPTH_TEST);    // check the depth buffer
@@ -490,7 +616,6 @@ void SetStates(void)
 	pglClearDepth(1.0f);
 	pglDepthRange(0.0f, 1.0f);
 	pglDepthFunc(GL_LEQUAL);
-
 	// this set CurrentPolyFlags to the acctual configuration
 	CurrentPolyFlags = 0xffffffff;
 	SetBlend(0);
@@ -498,16 +623,35 @@ void SetStates(void)
 	for (i = 0; i < 64; i++)
 		Data[i] = 0xffFFffFF;       // white pixel
 
+#ifdef DC_GLDC
+	glGenTextures(1, &no_texture);
+	if (no_texture != NOTEXTURE_NUM)
+		I_Error_GL("GLdc: unexpected first texture name %lu\n",
+			(unsigned long)no_texture);
+#ifdef SHUFFLE
+	{
+		GLuint screen_textures[3];
+
+		glGenTextures(3, screen_textures);
+		screentexture = screen_textures[0];
+		startScreenWipe = screen_textures[1];
+		endScreenWipe = screen_textures[2];
+	}
+#endif
+#endif
 	tex_downloaded = (GLuint)-1;
 	SetNoTexture();
+#ifdef DC_GLDC
+	pglTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0,
+		GL_RGBA, GL_UNSIGNED_BYTE, Data);
+#endif
 	//pglBindTexture(GL_TEXTURE_2D, NOTEXTURE_NUM);
 	//tex_downloaded = NOTEXTURE_NUM;
 	//pglTexImage2D(GL_TEXTURE_2D, 0, 4, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, Data);
 
-#ifndef KOS_GL_COMPATIBILITY
+#if !defined(KOS_GL_COMPATIBILITY) && !defined(DC_GLDC)
 	pglPolygonOffset(-1.0f, -1.0f);
 #endif
-
 	//pglEnable(GL_CULL_FACE);
 	//pglCullFace(GL_FRONT);
 	//pglPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -522,7 +666,6 @@ void SetStates(void)
 	pglLightModelfv(GL_LIGHT_MODEL_AMBIENT, LightDiffuse);
 	pglEnable (GL_LIGHT0);
 	pglLightfv(GL_LIGHT0, GL_POSITION, LightPos);
-
 	// bp : when no t&l :)
 	pglLoadIdentity();
 	pglScalef(1.0f, 1.0f, -1.0f);
@@ -856,6 +999,7 @@ EXPORT void HWRAPI(SetBlend) (FBITFIELD PolyFlags)
 				pglEnable(GL_ALPHA_TEST);      // discard 0 alpha pixels (holes in texture)
 		}
 
+#ifndef DC_GLDC
 		if (Xor & PF_Decal)
 		{
 			if (PolyFlags & PF_Decal)
@@ -863,6 +1007,7 @@ EXPORT void HWRAPI(SetBlend) (FBITFIELD PolyFlags)
 			else
 				pglDisable(GL_POLYGON_OFFSET_FILL);
 		}
+#endif
 #endif
 		if (Xor&PF_NoDepthTest)
 		{
@@ -969,16 +1114,27 @@ EXPORT void HWRAPI(SetTexture) (FTextureInfo *pTexInfo)
 		// Download a mipmap
 #ifdef KOS_GL_COMPATIBILITY
 		static GLushort tex[2048*2048];
+#elif defined(DC_GLDC)
+		RGBA_t *tex;
 #else
 		static RGBA_t   tex[2048*2048];
 #endif
-		const GLvoid   *ptex = tex;
+		const GLvoid   *ptex;
 		INT32             w, h;
+#ifdef DC_GLDC
+		INT32             i, j;
+#endif
 
 		//DBG_Printf ("DownloadMipmap %d %x\n",NextTexAvail,pTexInfo->grInfo.data);
 
 		w = pTexInfo->width;
 		h = pTexInfo->height;
+#ifdef DC_GLDC
+		tex = malloc((size_t)w * h * sizeof (*tex));
+		if (!tex)
+			I_Error_GL("OpenGL: not enough memory to convert a texture\n");
+#endif
+		ptex = tex;
 
 #ifdef USE_PALETTED_TEXTURE
 		if (glColorTableEXT &&
@@ -1135,7 +1291,33 @@ EXPORT void HWRAPI(SetTexture) (FTextureInfo *pTexInfo)
 			DBG_Printf ("SetTexture(bad format) %ld\n", pTexInfo->grInfo.format);
 #endif
 
+#ifdef DC_GLDC
+		if (w < 8 || h < 8)
+		{
+			const INT32 uploadw = max(w, 8);
+			const INT32 uploadh = max(h, 8);
+			RGBA_t *padded = malloc((size_t)uploadw * uploadh * sizeof (*padded));
+
+			if (!padded)
+				I_Error_GL("GLdc: not enough memory to pad a texture\n");
+
+			for (j = 0; j < uploadh; j++)
+				for (i = 0; i < uploadw; i++)
+					padded[uploadw*j+i] = tex[w*(j % h)+(i % w)];
+
+			free(tex);
+			tex = padded;
+			ptex = tex;
+			w = uploadw;
+			h = uploadh;
+		}
+#endif
+
+#ifdef DC_GLDC
+		glGenTextures(1, (GLuint *)&pTexInfo->downloaded);
+#else
 		pTexInfo->downloaded = NextTexAvail++;
+#endif
 		tex_downloaded = pTexInfo->downloaded;
 		pglBindTexture(GL_TEXTURE_2D, pTexInfo->downloaded);
 
@@ -1205,6 +1387,10 @@ EXPORT void HWRAPI(SetTexture) (FTextureInfo *pTexInfo)
 				pglTexImage2D(GL_TEXTURE_2D, 0, textureformatGL, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptex);
 		}
 #endif
+#endif
+
+#ifdef DC_GLDC
+		free(tex);
 #endif
 
 		if (pTexInfo->flags & TF_WRAPX)
@@ -1465,6 +1651,22 @@ EXPORT void HWRAPI(SetSpecialState) (hwdspecialstate_t IdState, INT32 Value)
 				case HWD_SET_TEXTUREFILTER_MIXED1 :
 				case HWD_SET_TEXTUREFILTER_MIXED2 :
 					min_filter = mag_filter = GL_FILTER_NONE;
+					break;
+#elif defined(DC_GLDC)
+				case HWD_SET_TEXTUREFILTER_TRILINEAR:
+				case HWD_SET_TEXTUREFILTER_BILINEAR:
+					min_filter = mag_filter = GL_LINEAR;
+					break;
+				case HWD_SET_TEXTUREFILTER_POINTSAMPLED:
+					min_filter = mag_filter = GL_NEAREST;
+					break;
+				case HWD_SET_TEXTUREFILTER_MIXED1:
+					mag_filter = GL_LINEAR;
+					min_filter = GL_NEAREST;
+					break;
+				case HWD_SET_TEXTUREFILTER_MIXED2:
+					mag_filter = GL_NEAREST;
+					min_filter = GL_LINEAR;
 					break;
 #elif !defined (MINI_GL_COMPATIBILITY)
 				case HWD_SET_TEXTUREFILTER_TRILINEAR:
@@ -1802,6 +2004,9 @@ EXPORT void HWRAPI(PostImgRedraw) (float points[SCREENVERTS][SCREENVERTS][2])
 // Create Screen to fade from
 EXPORT void HWRAPI(StartScreenWipe) (void)
 {
+#ifdef DC_GLDC
+	return;
+#else
 	INT32 texsize = 2048;
 
 	// Use a power of two texture, dammit
@@ -1817,11 +2022,15 @@ EXPORT void HWRAPI(StartScreenWipe) (void)
 	Clamp2D(GL_TEXTURE_WRAP_S);
 	Clamp2D(GL_TEXTURE_WRAP_T);
 	pglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, texsize, texsize, 0);
+#endif
 }
 
 // Create Screen to fade to
 EXPORT void HWRAPI(EndScreenWipe)(void)
 {
+#ifdef DC_GLDC
+	return;
+#else
 	INT32 texsize = 2048;
 
 	// Use a power of two texture, dammit
@@ -1837,6 +2046,7 @@ EXPORT void HWRAPI(EndScreenWipe)(void)
 	Clamp2D(GL_TEXTURE_WRAP_S);
 	Clamp2D(GL_TEXTURE_WRAP_T);
 	pglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, texsize, texsize, 0);
+#endif
 }
 
 
@@ -1882,6 +2092,10 @@ EXPORT void HWRAPI(DrawIntermissionBG)(void)
 // Do screen fades!
 EXPORT void HWRAPI(DoScreenWipe)(float alpha)
 {
+#ifdef DC_GLDC
+	(void)alpha;
+	return;
+#else
 	INT32 texsize = 2048;
 	float xfix, yfix;
 
@@ -1940,12 +2154,16 @@ EXPORT void HWRAPI(DoScreenWipe)(float alpha)
 		pglVertex3f(1.0f, -1.0f, 1.0f);
 
 	pglEnd();
+#endif
 }
 
 
 // Create a texture from the screen.
 EXPORT void HWRAPI(MakeScreenTexture) (void)
 {
+#ifdef DC_GLDC
+	return;
+#else
 	INT32 texsize = 2048;
 
 	// Use a power of two texture, dammit
@@ -1961,6 +2179,7 @@ EXPORT void HWRAPI(MakeScreenTexture) (void)
 	Clamp2D(GL_TEXTURE_WRAP_S);
 	Clamp2D(GL_TEXTURE_WRAP_T);
 	pglCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 0, 0, texsize, texsize, 0);
+#endif
 }
 
 #endif //SHUFFLE

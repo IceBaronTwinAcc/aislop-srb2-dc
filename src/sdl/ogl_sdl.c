@@ -24,6 +24,9 @@
 #ifdef SDL
 
 #include "SDL.h"
+#ifdef DC_GLDC
+#include <GL/glkos.h>
+#endif
 
 #ifdef _MSC_VER
 #pragma warning(default : 4214 4244)
@@ -81,6 +84,10 @@ boolean LoadGL(void)
 {
 	const char *OGLLibname = NULL;
 	const char *GLULibname = NULL;
+
+#ifdef DC_GLDC
+	return SetupGLfunc();
+#endif
 
 	if (M_CheckParm ("-OGLlib") && M_IsNextParm())
 		OGLLibname = M_GetNextParm();
@@ -162,6 +169,9 @@ boolean OglSdlSurface(INT32 w, INT32 h, boolean isFullscreen)
 		OGLFlags = FOGLFlags;
 	else
 		OGLFlags = WOGLFlags;
+#ifdef DC_GLDC
+	OGLFlags &= ~SDL_OPENGL;
+#endif
 
 	cbpp = SDL_VideoModeOK(w, h, cbpp, OGLFlags);
 	if (cbpp < 16)
@@ -171,6 +181,24 @@ boolean OglSdlSurface(INT32 w, INT32 h, boolean isFullscreen)
 	if (!vidSurface)
 		return false;
 
+#ifdef DC_GLDC
+	{
+		GLdcConfig config;
+
+		glKosInitConfig(&config);
+		config.autosort_enabled = GL_FALSE;
+		config.fsaa_enabled = GL_FALSE;
+		config.initial_op_capacity = 4096;
+		config.initial_tr_capacity = 4096;
+		config.initial_pt_capacity = 2048;
+		config.initial_immediate_capacity = 8192;
+		glKosInitEx(&config);
+	}
+	glvendor = (const GLvoid *)"KallistiOS";
+	glrenderer = (const GLvoid *)"GLdc";
+	glversion = (const GLvoid *)"1.1";
+	gl_extensions = "";
+#else
 	glvendor = pglGetString(GL_VENDOR);
 	// Get info and extensions.
 	//BP: why don't we make it earlier ?
@@ -178,6 +206,7 @@ boolean OglSdlSurface(INT32 w, INT32 h, boolean isFullscreen)
 	glrenderer = pglGetString(GL_RENDERER);
 	glversion = pglGetString(GL_VERSION);
 	gl_extensions = pglGetString(GL_EXTENSIONS);
+#endif
 
 	DBG_Printf("Vendor     : %s\n", glvendor);
 	DBG_Printf("Renderer   : %s\n", glrenderer);
@@ -227,6 +256,9 @@ boolean OglSdlSurface(INT32 w, INT32 h, boolean isFullscreen)
 	pglClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
 
 	HWR_Startup();
+#ifdef DC_GLDC
+	I_OutputMsg("GLdc renderer initialized at %ldx%ld\n", (long)w, (long)h);
+#endif
 #ifdef KOS_GL_COMPATIBILITY
 	textureformatGL = GL_ARGB4444;
 #else
@@ -257,7 +289,11 @@ void OglSdlFinishUpdate(boolean waitvbl)
 	}
 	oldwaitvbl = waitvbl;
 
+#ifdef DC_GLDC
+	glKosSwapBuffers();
+#else
 	SDL_GL_SwapBuffers();
+#endif
 }
 
 EXPORT void HWRAPI( OglSdlSetPalette) (RGBA_t *palette, RGBA_t *pgamma)

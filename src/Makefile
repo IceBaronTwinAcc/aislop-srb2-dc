@@ -219,7 +219,7 @@ ifndef DC
 endif
 	OPTS+=-DHWRENDER
 	OBJS+=$(OBJDIR)/hw_bsp.o $(OBJDIR)/hw_draw.o $(OBJDIR)/hw_light.o \
-		 $(OBJDIR)/hw_main.o $(OBJDIR)/hw_md2.o $(OBJDIR)/hw_cache.o $(OBJDIR)/hw_trick.o
+		 $(OBJDIR)/hw_main.o $(OBJDIR)/hw_md2.o $(OBJDIR)/hw_cache.o $(OBJDIR)/hw_trick.o $(OBJDIR)/hw_clip.o
 endif
 
 ifdef NOHS
@@ -313,6 +313,32 @@ else
 	CFLAGS+=-O2
 endif
 	CFLAGS+=-g $(OPTS) $(M5) $(WINDRESFLAGS)
+
+ifdef DC
+ifdef DC_AUTOSTART_MAP01
+	CFLAGS+=-DDC_AUTOSTART_MAP01
+ifdef DC_AUTOSTART_MAPNAME
+	CFLAGS+=-DDC_AUTOSTART_MAPNAME=\"$(DC_AUTOSTART_MAPNAME)\"
+endif
+endif
+ifdef DC_AUTOWALK_MAP01
+	CFLAGS+=-DDC_AUTOWALK_MAP01
+endif
+ifdef DC_RUNTIME_PROFILE
+	CFLAGS+=-DDC_RUNTIME_PROFILE
+endif
+ifdef DC_PROFILE_SILENT
+	CFLAGS+=-DDC_PROFILE_SILENT
+endif
+ifdef DC_AUTOSTART_POS
+	CFLAGS+=-DDC_AUTOSTART_POS=$(DC_AUTOSTART_POS)
+endif
+ifdef DEBUGMODE
+	# Keep symbols without desktop-only checks that make SH4 tests unrepresentative.
+	CFLAGS:=$(filter-out -O0 -DPARANOIA -DRANGECHECK,$(CFLAGS))
+	CFLAGS+=-O2
+endif
+endif
 
 ifdef YASM
 ifdef STABS
@@ -666,6 +692,33 @@ $(OBJDIR)/dchelp.o: $(INTERFACE)/SRB2DC/dchelp.c
 
 $(OBJDIR)/i_udp.o: $(INTERFACE)/SRB2DC/i_udp.c
 	$(CC) $(CFLAGS) $(WFLAGS) -c $< -o $@
+
+$(OBJDIR)/hw_main.o: hardware/hw_main.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -ffast-math -c $< -o $@
+
+$(OBJDIR)/hw_cache.o: hardware/hw_cache.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -ffast-math -c $< -o $@
+
+$(OBJDIR)/p_enemy.o: p_enemy.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/p_map.o: p_map.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/p_maputl.o: p_maputl.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/p_mobj.o: p_mobj.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/p_tick.o: p_tick.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/p_user.o: p_user.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -c $< -o $@
+
+$(OBJDIR)/pvr_srb2.o: $(INTERFACE)/SRB2DC/pvr_srb2.c
+	$(CC) $(CFLAGS) $(WFLAGS) -O3 -ffast-math -c $< -o $@
 
 $(BIN)/IP.BIN: $(INTERFACE)/SRB2DC/IP.BIN
 	$(CP) $< $@

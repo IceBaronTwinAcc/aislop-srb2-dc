@@ -83,7 +83,28 @@ void S_Init(INT32 sfxVolume, INT32 digMusicVolume, INT32 midiMusicVolume);
 void S_StopSounds(void);
 void S_ClearSfx(void);
 void S_Start(void);
+
+// Starts the level music deferred by S_Start(), once the level is visible.
+void S_StartPendingLevelMusic(void);
+boolean S_LevelMusicPending(void);
 void DC_MusicThread_Stop(void);
+
+#ifdef DC_RUNTIME_PROFILE
+typedef struct
+{
+	UINT32 poll_count;
+	UINT32 poll_us;
+	UINT32 poll_max_us;
+	UINT32 read_count;
+	UINT32 read_us;
+	UINT32 read_max_us;
+	UINT32 read_bytes;
+	UINT32 underflows;
+	UINT32 ring_min;
+} dc_music_profile_t;
+
+void S_DCReadMusicProfile(dc_music_profile_t *profile);
+#endif
 
 //
 // Basically a W_GetNumForName that adds "ds" at the beginning of the string. Returns a lumpnum.

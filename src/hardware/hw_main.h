@@ -36,6 +36,34 @@ void HWR_drawAMline(const fline_t *fl, INT32 color);
 void HWR_FadeScreenMenuBack(UINT32 color, INT32 height);
 void HWR_DrawConsoleBack(UINT32 color, INT32 height);
 void HWR_RenderPlayerView(INT32 viewnumber, player_t *player);
+#ifdef DC_RUNTIME_PROFILE
+typedef struct
+{
+	UINT32 frame_count;
+	UINT32 setup_us;
+	UINT32 sky_us;
+	UINT32 bsp_us;
+	UINT32 aimpass_us; // extra BSP passes for pitched/wide-FOV views
+	UINT32 aimpass_count; // how many frames triggered the extra passes
+	UINT32 sprites_us;
+	UINT32 transparent_us;
+	UINT32 sprite_count;
+	UINT32 drawnode_count;
+	UINT32 patchcache_us; // time spent generating/uploading sprite patch
+	                      // textures on a cache miss (hw_cache.c)
+	UINT32 patchcache_miss_count;
+	UINT32 sprite_lighting_us; // colormap/lightlevel lookup + HWR_Lighting()
+	UINT32 sprite_transform_us; // billboard vertex transform math
+	UINT32 sprite_draw_us; // HWD.pfnDrawPolygon() submission itself
+	UINT32 sprite_wadcache_us; // W_CachePatchNum() lookup of the sw patch
+	UINT32 sprite_mappedpatch_us; // HWR_GetMappedPatch() (includes
+	                              // patchcache_us on a miss, plus the
+	                              // cache-hit SetTexture()/bind overhead)
+} dc_hwr_profile_t;
+
+void HWR_ReadProfile(dc_hwr_profile_t *profile);
+void HWR_AddPatchCacheProfile(UINT32 us);
+#endif
 void HWR_DrawViewBorder(INT32 clearlines);
 void HWR_DrawFlatFill(INT32 x, INT32 y, INT32 w, INT32 h, lumpnum_t flatlumpnum);
 UINT8 *HWR_GetScreenshot(void);
@@ -51,6 +79,7 @@ void HWR_MakePatch(const patch_t *patch, GLPatch_t *grPatch, GLMipmap_t *grMipma
 void HWR_CreatePlanePolygons(INT32 bspnum);
 void HWR_CreateStaticLightmaps(INT32 bspnum);
 void HWR_PrepLevelCache(size_t pnumtextures);
+void HWR_PrecacheLevelTextures(void);
 void HWR_DrawFill(INT32 x, INT32 y, INT32 w, INT32 h, INT32 color);
 void HWR_DrawPic(INT32 x,INT32 y,lumpnum_t lumpnum);
 
@@ -82,10 +111,18 @@ extern consvar_t cv_grfog;
 extern consvar_t cv_grfogcolor;
 extern consvar_t cv_grfogdensity;
 extern consvar_t cv_grsoftwarefog;
+extern consvar_t cv_hwrenderdist;
 extern consvar_t cv_grgammared;
 extern consvar_t cv_grgammagreen;
 extern consvar_t cv_grgammablue;
 extern consvar_t cv_grfiltermode;
+#ifdef DC_PVR
+extern consvar_t cv_grmipmaps;
+extern consvar_t cv_grrefreshrate;
+extern consvar_t cv_grhalfrate;
+extern consvar_t cv_grresolution;
+extern consvar_t cv_grscreensize;
+#endif
 extern consvar_t cv_granisotropicmode;
 extern consvar_t cv_grcorrecttricks;
 extern consvar_t cv_grfovchange;

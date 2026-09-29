@@ -255,6 +255,7 @@ void SCR_Startup(void)
 
 	V_Init();
 	CV_RegisterVar(&cv_ticrate);
+	CV_RegisterVar(&cv_fpsmeter);
 
 	V_SetPalette(0);
 }

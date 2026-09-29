@@ -41,6 +41,10 @@ int	snprintf(char *str, size_t n, const char *fmt, ...);
 #include <malloc.h>
 #endif
 
+#ifdef DC_PVR
+#include <malloc.h> // for mallinfo, DC HWR memory diagnostic
+#endif
+
 #if !defined (UNDER_CE)
 #include <time.h>
 #elif defined (_XBOX)
@@ -77,6 +81,10 @@ int	snprintf(char *str, size_t n, const char *fmt, ...);
 #include "p_local.h" // chasecam
 #include "mserv.h" // cv_internetserver
 #include "m_misc.h" // screenshot functionality
+
+#ifdef DC_RUNTIME_PROFILE
+#include <arch/timer.h>
+#endif
 
 #ifdef _XBOX
 #include "sdl/SRB2XBOX/xboxhelp.h"
@@ -208,12 +216,24 @@ void D_ProcessEvents(void)
 // added comment : there is a wipe eatch change of the gamestate
 gamestate_t wipegamestate = GS_DEMOSCREEN;
 
+#ifdef DC_RUNTIME_PROFILE
+static UINT64 dc_profile_view_us;
+static UINT64 dc_profile_hud_us;
+static UINT64 dc_profile_menu_us;
+static UINT64 dc_profile_net_us;
+static UINT64 dc_profile_finish_us;
+static char dc_profile_overlay[4][48];
+#endif
+
 static void D_Display(void)
 {
 	static boolean menuactivestate = false;
 	static gamestate_t oldgamestate = -1;
 	boolean redrawsbar = false, viewactivestate = false;
 	static boolean wipe = false;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 phase_start;
+#endif
 
 	if (dedicated)
 		return;
@@ -372,6 +392,9 @@ static void D_Display(void)
 			if (players[displayplayer].mo)
 			{
 				topleft = screens[0] + viewwindowy*vid.width + viewwindowx;
+#ifdef DC_RUNTIME_PROFILE
+				phase_start = timer_us_gettime64();
+#endif
 #ifdef HWRENDER
 				if (rendermode != render_soft)
 					HWR_RenderPlayerView(0, &players[displayplayer]);
@@ -379,11 +402,17 @@ static void D_Display(void)
 #endif
 				if (rendermode != render_none)
 					R_RenderPlayerView(&players[displayplayer]);
+#ifdef DC_RUNTIME_PROFILE
+				dc_profile_view_us += timer_us_gettime64() - phase_start;
+#endif
 			}
 
 			// render the second screen
 			if (secondarydisplayplayer != consoleplayer && players[secondarydisplayplayer].mo)
 			{
+#ifdef DC_RUNTIME_PROFILE
+				phase_start = timer_us_gettime64();
+#endif
 #ifdef HWRENDER
 				if (rendermode != render_soft)
 					HWR_RenderPlayerView(1, &players[secondarydisplayplayer]);
@@ -401,6 +430,9 @@ static void D_Display(void)
 					viewwindowy = 0;
 					M_Memcpy(ylookup, ylookup1, viewheight*sizeof (ylookup[0]));
 				}
+#ifdef DC_RUNTIME_PROFILE
+				dc_profile_view_us += timer_us_gettime64() - phase_start;
+#endif
 			}
 
 			// Image postprocessing effect
@@ -415,9 +447,15 @@ static void D_Display(void)
 			lastdraw = false;
 		}
 
+#ifdef DC_RUNTIME_PROFILE
+		phase_start = timer_us_gettime64();
+#endif
 		ST_Drawer(redrawsbar);
 
 		HU_Drawer();
+#ifdef DC_RUNTIME_PROFILE
+		dc_profile_hud_us += timer_us_gettime64() - phase_start;
+#endif
 	}
 
 	// change gamma if needed
@@ -444,11 +482,29 @@ static void D_Display(void)
 	vid.recalc = 0;
 
 	// FIXME: draw either console or menu, not the two
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
 	if (gamestate != GS_TIMEATTACK)
 		CON_Drawer();
 
 	M_Drawer(); // menu is drawn even on top of everything
+#ifdef DC_RUNTIME_PROFILE
+	dc_profile_menu_us += timer_us_gettime64() - phase_start;
+	{
+		INT32 line;
+
+		for (line = 0; line < 4; line++)
+			if (dc_profile_overlay[line][0])
+				V_DrawString(2, 2 + line * 8, V_YELLOWMAP,
+					dc_profile_overlay[line]);
+	}
+	phase_start = timer_us_gettime64();
+#endif
 	NetUpdate(); // send out any new accumulation
+#ifdef DC_RUNTIME_PROFILE
+	dc_profile_net_us += timer_us_gettime64() - phase_start;
+#endif
 
 	// It's safe to end the game now.
 	if (G_GetExitGameFlag())
@@ -479,10 +535,19 @@ static void D_Display(void)
 			V_DrawString(BASEVIDWIDTH - V_StringWidth(s), BASEVIDHEIGHT-ST_HEIGHT-10, V_YELLOWMAP, s);
 		}
 
+#ifdef DC_RUNTIME_PROFILE
+		phase_start = timer_us_gettime64();
+#endif
 		I_FinishUpdate(); // page flip or blit buffer
+#ifdef DC_RUNTIME_PROFILE
+		dc_profile_finish_us += timer_us_gettime64() - phase_start;
+#endif
 
 		if (takescreenshot) // Only take screenshots after drawing.
 			M_DoScreenShot();
+
+		if (gamestate == GS_LEVEL)
+			S_StartPendingLevelMusic();
 
 		return;
 	}
@@ -511,6 +576,17 @@ boolean supdate;
 void D_SRB2Loop(void)
 {
 	tic_t oldentertics = 0, entertic = 0, realtics = 0, rendertimeout = INFTICS;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 profile_start = timer_us_gettime64();
+	UINT64 profile_tic_us = 0;
+	UINT64 profile_display_us = 0;
+	UINT64 profile_sound_us = 0;
+	UINT64 profile_cd_us = 0;
+	UINT32 profile_frames = 0;
+	UINT32 profile_idle = 0;
+	UINT32 profile_realtics = 0;
+	UINT32 profile_max_realtics = 0;
+#endif
 
 	if (demorecording)
 		G_BeginRecording();
@@ -561,16 +637,33 @@ void D_SRB2Loop(void)
 
 		if (!realtics && !singletics)
 		{
+#ifdef DC_RUNTIME_PROFILE
+			profile_idle++;
+#endif
 			I_Sleep();
 			continue;
 		}
 
+#ifdef DC_RUNTIME_PROFILE
+		{
+			UINT64 phase_start;
+
+			profile_realtics += (UINT32)realtics;
+			if ((UINT32)realtics > profile_max_realtics)
+				profile_max_realtics = (UINT32)realtics;
+#endif
 #ifdef HW3SOUND
 		HW3S_BeginFrameUpdate();
 #endif
 
 		// process tics (but maybe not if realtic == 0)
+#ifdef DC_RUNTIME_PROFILE
+			phase_start = timer_us_gettime64();
+#endif
 		TryRunTics(realtics);
+#ifdef DC_RUNTIME_PROFILE
+			profile_tic_us += timer_us_gettime64() - phase_start;
+#endif
 
 		if (lastdraw || singletics || gametic > rendergametic)
 		{
@@ -578,7 +671,14 @@ void D_SRB2Loop(void)
 			rendertimeout = entertic+TICRATE/17;
 
 			// Update display, next frame, with current state.
+#ifdef DC_RUNTIME_PROFILE
+			phase_start = timer_us_gettime64();
+#endif
 			D_Display();
+#ifdef DC_RUNTIME_PROFILE
+			profile_display_us += timer_us_gettime64() - phase_start;
+			profile_frames++;
+#endif
 			supdate = false;
 
 			if (moviemode)
@@ -604,13 +704,227 @@ void D_SRB2Loop(void)
 		}
 
 		// consoleplayer -> displayplayer (hear sounds from viewpoint)
+#ifdef DC_RUNTIME_PROFILE
+			phase_start = timer_us_gettime64();
+#endif
 		S_UpdateSounds(); // move positional sounds
+#ifdef DC_RUNTIME_PROFILE
+			profile_sound_us += timer_us_gettime64() - phase_start;
+#endif
 
 		// check for media change, loop music..
+#ifdef DC_RUNTIME_PROFILE
+			phase_start = timer_us_gettime64();
+#endif
 		I_UpdateCD();
+#ifdef DC_RUNTIME_PROFILE
+			profile_cd_us += timer_us_gettime64() - phase_start;
+#endif
 
 #ifdef HW3SOUND
 		HW3S_EndFrameUpdate();
+#endif
+#ifdef DC_RUNTIME_PROFILE
+			if (profile_frames >= 120)
+			{
+				UINT64 now = timer_us_gettime64();
+				UINT64 elapsed = now - profile_start;
+				dc_music_profile_t music;
+				dc_tic_profile_t tic;
+				dc_game_profile_t game;
+#ifdef HWRENDER
+				dc_hwr_profile_t hwr;
+#endif
+
+				S_DCReadMusicProfile(&music);
+				D_ReadTicProfile(&tic);
+				P_ReadGameProfile(&game);
+#ifdef HWRENDER
+				HWR_ReadProfile(&hwr);
+#endif
+				{
+					UINT32 fps10 = (UINT32)(1200000000ULL / elapsed);
+					UINT32 tic10 = (UINT32)(profile_tic_us
+						/ profile_frames / 100);
+					UINT32 draw10 = (UINT32)(profile_display_us
+						/ profile_frames / 100);
+
+					snprintf(dc_profile_overlay[0],
+						sizeof dc_profile_overlay[0],
+						"FPS %lu.%lu TIC %lu.%lu DRAW %lu.%lu",
+						(unsigned long)(fps10 / 10),
+						(unsigned long)(fps10 % 10),
+						(unsigned long)(tic10 / 10),
+						(unsigned long)(tic10 % 10),
+						(unsigned long)(draw10 / 10),
+						(unsigned long)(draw10 % 10));
+#ifdef HWRENDER
+					snprintf(dc_profile_overlay[1],
+						sizeof dc_profile_overlay[1],
+						"BSP %lu.%lu SPR %lu.%lu TRN %lu.%lu",
+						(unsigned long)(hwr.frame_count
+							? hwr.bsp_us / hwr.frame_count / 1000 : 0),
+						(unsigned long)(hwr.frame_count
+							? hwr.bsp_us / hwr.frame_count / 100 % 10 : 0),
+						(unsigned long)(hwr.frame_count
+							? hwr.sprites_us / hwr.frame_count / 1000 : 0),
+						(unsigned long)(hwr.frame_count
+							? hwr.sprites_us / hwr.frame_count / 100 % 10 : 0),
+						(unsigned long)(hwr.frame_count
+							? hwr.transparent_us / hwr.frame_count / 1000 : 0),
+						(unsigned long)(hwr.frame_count
+							? hwr.transparent_us / hwr.frame_count / 100 % 10 : 0));
+#else
+					dc_profile_overlay[1][0] = '\0';
+#endif
+					snprintf(dc_profile_overlay[2],
+						sizeof dc_profile_overlay[2],
+						"MUS P %lu.%lu/%lu.%lu R %lu.%lu/%lu.%lu",
+						(unsigned long)(music.poll_count
+							? music.poll_us / music.poll_count / 1000 : 0),
+						(unsigned long)(music.poll_count
+							? music.poll_us / music.poll_count / 100 % 10 : 0),
+						(unsigned long)(music.poll_max_us / 1000),
+						(unsigned long)(music.poll_max_us / 100 % 10),
+						(unsigned long)(music.read_count
+							? music.read_us / music.read_count / 1000 : 0),
+						(unsigned long)(music.read_count
+							? music.read_us / music.read_count / 100 % 10 : 0),
+						(unsigned long)(music.read_max_us / 1000),
+						(unsigned long)(music.read_max_us / 100 % 10));
+					snprintf(dc_profile_overlay[3],
+						sizeof dc_profile_overlay[3],
+						"RING %luK UNDER %lu RTIC %lu",
+						(unsigned long)(music.ring_min / 1024),
+						(unsigned long)music.underflows,
+						(unsigned long)profile_max_realtics);
+				}
+				I_OutputMsg("DC profile: %lu.%lu fps tic %lluus display %lluus "
+					"sound %lluus cd %lluus idle %lu rtic %lu/%lu\n",
+					(unsigned long)(1200000000ULL / elapsed / 10),
+					(unsigned long)(1200000000ULL / elapsed % 10),
+					(unsigned long long)(profile_tic_us / profile_frames),
+					(unsigned long long)(profile_display_us / profile_frames),
+					(unsigned long long)(profile_sound_us / profile_frames),
+					(unsigned long long)(profile_cd_us / profile_frames),
+					(unsigned long)profile_idle,
+					(unsigned long)profile_realtics,
+					(unsigned long)profile_max_realtics);
+				I_OutputMsg("DC music: poll %lu/%luus max %luus read %lu/%luKB "
+					"%luus max %luus ringmin %luKB under %lu\n",
+					(unsigned long)music.poll_count,
+					(unsigned long)(music.poll_count
+						? music.poll_us / music.poll_count : 0),
+					(unsigned long)music.poll_max_us,
+					(unsigned long)music.read_count,
+					(unsigned long)(music.read_bytes / 1024),
+					(unsigned long)(music.read_count
+						? music.read_us / music.read_count : 0),
+					(unsigned long)music.read_max_us,
+					(unsigned long)(music.ring_min / 1024),
+					(unsigned long)music.underflows);
+				I_OutputMsg("DC tic: count %lu net %luus packet %luus game "
+					"%luus max %luus extra %luus consistency %luus\n",
+					(unsigned long)tic.tic_count,
+					(unsigned long)(tic.tic_count
+						? tic.net_us / tic.tic_count : 0),
+					(unsigned long)(tic.tic_count
+						? tic.packet_us / tic.tic_count : 0),
+					(unsigned long)(tic.tic_count
+						? tic.game_us / tic.tic_count : 0),
+					(unsigned long)tic.game_max_us,
+					(unsigned long)(tic.tic_count
+						? tic.extra_us / tic.tic_count : 0),
+					(unsigned long)(tic.tic_count
+						? tic.consistency_us / tic.tic_count : 0));
+				I_OutputMsg("DC game: players %luus thinkers %luus after %luus "
+					"shields %luus specials %luus per tic\n",
+					(unsigned long)(game.tic_count
+						? game.player_us / game.tic_count : 0),
+					(unsigned long)(game.tic_count
+						? game.thinker_us / game.tic_count : 0),
+					(unsigned long)(game.tic_count
+						? game.after_us / game.tic_count : 0),
+					(unsigned long)(game.tic_count
+						? game.shields_us / game.tic_count : 0),
+					(unsigned long)(game.tic_count
+						? game.specials_us / game.tic_count : 0));
+				I_OutputMsg("DC draw: view %lluus hud %lluus menu %lluus "
+					"net %lluus finish %lluus\n",
+					(unsigned long long)(dc_profile_view_us / profile_frames),
+					(unsigned long long)(dc_profile_hud_us / profile_frames),
+					(unsigned long long)(dc_profile_menu_us / profile_frames),
+					(unsigned long long)(dc_profile_net_us / profile_frames),
+					(unsigned long long)(dc_profile_finish_us / profile_frames));
+#ifdef HWRENDER
+				I_OutputMsg("DC HWR: setup %luus sky %luus bsp %luus "
+					"aimpass %luus/%lu sprites %luus/%lu transparent %luus/%lu "
+					"patchcache %luus/%lu sprite_transform %luus "
+					"sprite_lighting %luus sprite_draw %luus sprite_wadcache %luus "
+					"sprite_mappedpatch %luus\n",
+					(unsigned long)(hwr.frame_count
+						? hwr.setup_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sky_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.bsp_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.aimpass_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.aimpass_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprites_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_count / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.transparent_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.drawnode_count / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.patchcache_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.patchcache_miss_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_transform_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_lighting_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_draw_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_wadcache_us / hwr.frame_count : 0),
+					(unsigned long)(hwr.frame_count
+						? hwr.sprite_mappedpatch_us / hwr.frame_count : 0));
+#endif
+#ifdef DC_PVR
+				{
+					struct mallinfo mi = mallinfo();
+					I_OutputMsg("DC MEM: heap_arena %luKB heap_used %luKB heap_free %luKB "
+						"static %luKB sound %luKB level %luKB cache %luKB hwrcache %luKB\n",
+						(unsigned long)(mi.arena>>10), (unsigned long)(mi.uordblks>>10),
+						(unsigned long)(mi.fordblks>>10),
+						(unsigned long)(Z_TagUsage(PU_STATIC)>>10),
+						(unsigned long)(Z_TagsUsage(PU_SOUND, PU_MUSIC)>>10),
+						(unsigned long)(Z_TagsUsage(PU_LEVEL, PU_HWRPLANE)>>10),
+						(unsigned long)(Z_TagUsage(PU_CACHE)>>10),
+						(unsigned long)(Z_TagUsage(PU_HWRCACHE)>>10));
+				}
+#endif
+				profile_start = timer_us_gettime64();
+				profile_tic_us = 0;
+				profile_display_us = 0;
+				profile_sound_us = 0;
+				profile_cd_us = 0;
+				profile_frames = 0;
+				profile_idle = 0;
+				profile_realtics = 0;
+				profile_max_realtics = 0;
+				dc_profile_view_us = 0;
+				dc_profile_hud_us = 0;
+				dc_profile_menu_us = 0;
+				dc_profile_net_us = 0;
+				dc_profile_finish_us = 0;
+			}
+		}
 #endif
 	}
 }
@@ -918,11 +1232,22 @@ static inline void D_MakeTitleString(char *s)
 
 static inline void D_InitCutsceneInfo(void)
 {
+#ifdef DC_GLDC
+	INT32 i;
+
+	for (i = 0; i < 128; i++)
+	{
+		cutscenes[i].scene = NULL;
+		cutscenes[i].maxscenes = 0;
+		cutscenes[i].numscenes = 0;
+	}
+#else
 	INT32 i,j;
 
 	for (i = 0; i < 128; i++)
 		for (j = 0; j < 128; j++)
 			cutscenes[i].scene[j].text = NULL;
+#endif
 }
 
 //
@@ -1222,6 +1547,11 @@ void D_SRB2Main(void)
 		if (M_CheckParm("-nodigmusic"))
 			nodigimusic = true; // WARNING: DOS version initmusic in I_StartupSound
 	}
+#ifdef DC_PROFILE_SILENT
+	nosound = true;
+	nomidimusic = true;
+	nodigimusic = true;
+#endif
 	I_StartupSound();
 	I_InitMusic();
 	S_Init(cv_soundvolume.value, cv_digmusicvolume.value, cv_midimusicvolume.value);

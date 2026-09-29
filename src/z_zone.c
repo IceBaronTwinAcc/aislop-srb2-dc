@@ -394,6 +394,35 @@ void Z_FreeTags(INT32 lowtag, INT32 hightag)
 }
 
 //
+// Z_FreeToTarget
+//
+// Frees only as many blocks of the given single tag as needed to bring
+// that tag's total usage down to target_bytes, instead of purging every
+// block with the tag at once (as Z_FreeTags(tag, tag) does). Blocks are
+// freed oldest-allocation-first (walking from the tail of the list, since
+// new blocks are always linked in right after 'head'), so recently
+// allocated/likely-still-visible blocks are the last to go. This avoids
+// forcing a full cache wipe -- and the resulting mass re-decode/re-upload
+// stall -- every time a single-tag budget is exceeded.
+void Z_FreeToTarget(INT32 tag, size_t target_bytes)
+{
+	memblock_t *block, *prev;
+	size_t usage = Z_TagUsage(tag);
+
+	Z_CheckHeap(420);
+	for (block = head.prev; block != &head && usage > target_bytes; block = prev)
+	{
+		prev = block->prev; // get link before freeing
+
+		if (block->tag != tag)
+			continue;
+
+		usage -= block->size + sizeof *block;
+		Z_Free((UINT8 *)block->hdr + sizeof *block->hdr);
+	}
+}
+
+//
 // Z_CheckMemCleanup
 //
 // TODO: Currently blocks >= PU_PURGELEVEL are freed every

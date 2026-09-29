@@ -64,6 +64,28 @@
 #endif
 
 #define NUMVERTEXNORMALS 162
+
+static INT32 md2_config_state;
+
+static FILE *HWR_OpenMD2Config(void)
+{
+	FILE *f;
+
+	if (md2_config_state < 0)
+		return NULL;
+
+	f = fopen("md2.dat", "rt");
+	if (!f)
+	{
+		CONS_Printf("Optional md2.dat not found; MD2 models disabled\n");
+		md2_config_state = -1;
+		return NULL;
+	}
+
+	md2_config_state = 1;
+	return f;
+}
+
 float avertexnormals[NUMVERTEXNORMALS][3] = {
 {-0.525731f, 0.000000f, 0.850651f},
 {-0.442863f, 0.238856f, 0.864188f},
@@ -884,7 +906,7 @@ void HWR_InitMD2(void)
 	size_t i;
 	INT32 s;
 	FILE *f;
-	char name[18], filename[32];
+	char name[20], filename[32];
 	float scale, offset;
 
 	CONS_Printf("InitMD2()...\n");
@@ -906,14 +928,9 @@ void HWR_InitMD2(void)
 	}
 	// read the md2.dat file
 
-	f = fopen("md2.dat", "rt");
+	f = HWR_OpenMD2Config();
 	if (!f)
-	{
-		CONS_Printf("Error while loading md2.dat\n");
 		return;
-	}
-
-	md2_t *md2;
 
 	while (fscanf(f, "%19s %31s %f %f", name, filename, &scale, &offset) == 4)
 	{
@@ -929,7 +946,6 @@ void HWR_InitMD2(void)
 				md2_models[i].offset = offset;
 				md2_models[i].notfound = false;
 				strcpy(md2_models[i].filename, filename);
-				md2 = &md2_models[i];
 				break;
 			}
 			if (i == NUMSPRITES)
@@ -949,7 +965,6 @@ void HWR_InitMD2(void)
 				md2_playermodels[s].offset = offset;
 				md2_playermodels[s].notfound = false;
 				strcpy(md2_playermodels[s].filename, filename);
-				md2 = &md2_playermodels[s];
 				break;
 			}
 			if (s == MAXSKINS-1)
@@ -967,19 +982,16 @@ void HWR_InitMD2(void)
 void HWR_AddPlayerMD2(int skin) // For MD2's that were added after startup
 {
 	FILE *f;
-	char name[18], filename[32];
+	char name[20], filename[32];
 	float scale, offset;
 
 	CONS_Printf("AddPlayerMD2()...\n");
 
 	// read the md2.dat file
 
-	f = fopen("md2.dat", "rt");
+	f = HWR_OpenMD2Config();
 	if (!f)
-	{
-		CONS_Printf("Error while loading md2.dat\n");
 		return;
-	}
 
 	// Check for any MD2s that match the names of player skins!
 	while (fscanf(f, "%19s %31s %f %f", name, filename, &scale, &offset) == 4)
@@ -1007,20 +1019,17 @@ void HWR_AddPlayerMD2(int skin) // For MD2's that were added after startup
 void HWR_AddSpriteMD2(int spritenum) // For MD2s that were added after startup
 {
 	FILE *f;
-	// name[18] is used to check for names in the md2.dat file that match with sprites or player skins
+	// name is used to check for names in the md2.dat file that match with sprites or player skins
 	// sprite names are always 4 characters long, and names is for player skins can be up to 19 characters long
-	char name[18], filename[32];
+	char name[20], filename[32];
 	float scale, offset;
 
 	// Read the md2.dat file
 
-	f = fopen("md2.dat", "rt");
+	f = HWR_OpenMD2Config();
 
 	if (!f)
-	{
-		CONS_Printf("Error while loading md2.dat\n");
 		return;
-	}
 
 	// Check for any MD2s that match the names of player skins!
 	while (fscanf(f, "%19s %31s %f %f", name, filename, &scale, &offset) == 4)

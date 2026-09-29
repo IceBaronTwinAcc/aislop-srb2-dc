@@ -10415,9 +10415,9 @@ void P_PlayerAfterThink(player_t *player)
 
 				// see if we are in heat (no, not THAT kind of heat...)
 
-				if (P_FindSpecialLineFromTag(13, sector->tag, -1) != -1)
+				if (CheckForHeatLines && P_FindSpecialLineFromTag(13, sector->tag, -1) != -1)
 					postimgtype = postimg_heat;
-				else if (sector->ffloors)
+				else if (CheckForHeatLines && sector->ffloors)
 				{
 					ffloor_t *rover;
 

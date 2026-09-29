@@ -61,8 +61,10 @@
 #define MISSILERANGE (32*64*FRACUNIT)
 
 #define AIMINGTOSLOPE(aiming) FINESINE((aiming>>ANGLETOFINESHIFT) & FINEMASK)
-#define FIXEDSCALE(x,y) FixedMul(FixedDiv((y)<<FRACBITS,100<<FRACBITS),(x))
-#define FIXEDUNSCALE(x,y) ((y) == 0 ? 0 : FixedMul(FixedDiv((100<<FRACBITS),(y)<<FRACBITS),(x)))
+// Scale 100 is the identity (FixedMul(FRACUNIT, x) == x exactly), so skip the
+// 64-bit divide and multiply in the common case.
+#define FIXEDSCALE(x,y) ((y) == 100 ? (fixed_t)(x) : FixedMul(FixedDiv((y)<<FRACBITS,100<<FRACBITS),(x)))
+#define FIXEDUNSCALE(x,y) ((y) == 0 ? 0 : (y) == 100 ? (fixed_t)(x) : FixedMul(FixedDiv((100<<FRACBITS),(y)<<FRACBITS),(x)))
 
 #define mariomode (maptol & TOL_MARIO)
 #define twodlevel (maptol & TOL_2D)
@@ -74,6 +76,20 @@
 // both the head and tail of the thinker list
 extern thinker_t thinkercap;
 extern INT32 runcount;
+
+#ifdef DC_RUNTIME_PROFILE
+typedef struct
+{
+	UINT32 tic_count;
+	UINT32 player_us;
+	UINT32 thinker_us;
+	UINT32 after_us;
+	UINT32 shields_us;
+	UINT32 specials_us;
+} dc_game_profile_t;
+
+void P_ReadGameProfile(dc_game_profile_t *profile);
+#endif
 
 void P_InitThinkers(void);
 void P_AddThinker(thinker_t *thinker);

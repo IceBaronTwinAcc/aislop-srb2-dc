@@ -19,6 +19,14 @@
 
 #include "../doomdef.h"
 
+#include "hw_main.h" // for HWR_AddPatchCacheProfile
+#ifdef DC_RUNTIME_PROFILE
+#include <arch/timer.h>
+#endif
+#ifdef DC_PVR
+#include <malloc.h> // for mallinfo, HWR_EvictExcessPatchCache
+#endif
+
 #ifdef HWRENDER
 #include "hw_glob.h"
 #include "hw_drv.h"
@@ -26,14 +34,29 @@
 #include "../doomstat.h"    //gamemode
 #include "../i_video.h"     //rendermode
 #include "../r_data.h"
+#include "../r_state.h"     //sides, numsides
+#include "../r_sky.h"       //skytexture
+#include "../p_setup.h"     //levelflats, numlevelflats
+#include "../p_local.h"     //thinkercap, P_MobjThinker
+#include "../i_system.h"    //I_GetFreeMem
 #include "../w_wad.h"
 #include "../z_zone.h"
 #include "../v_video.h"
 #include "../r_draw.h"
+#include "../r_things.h" //skins, skin_t
+#include "../hu_stuff.h" //hu_font, lt_font
+#include "../st_stuff.h" //tallnum, sboscore
+#include "../p_spec.h" //P_MarkAnimatedTextures
+#ifdef DC_PVR
+#include "../sdl/SRB2DC/pvr_srb2.h" //PVR_TexturePrecacheRoom
+#endif
 
 //Hurdler: 25/04/2000: used for new colormap code in hardware mode
 //static UINT8 *gr_colormap = NULL; // by default it must be NULL ! (because colormap tables are not initialized)
 boolean firetranslucent = false;
+#ifdef DC_RUNTIME_PROFILE
+static boolean hwr_precaching = false;
+#endif
 
 // Values set after a call to HWR_ResizeBlock()
 static INT32 blocksize, blockwidth, blockheight;
@@ -239,6 +262,15 @@ static void HWR_ResizeBlock(INT32 originalwidth, INT32 originalheight,
 		blockheight = 2048;
 		//I_Error("3D GenerateTexture : too big");
 
+#ifdef DC_PVR
+	// The PowerVR's smallest texture side is 8 texels; smaller sizes can't
+	// be encoded in the poly header and make it sample neighbouring VRAM.
+	if (blockwidth < 8)
+		blockwidth = 8;
+	if (blockheight < 8)
+		blockheight = 8;
+#endif
+
 	// do the boring LOD stuff.. blech!
 	if (blockwidth >= blockheight)
 	{
@@ -349,7 +381,7 @@ static void HWR_GenerateTexture(INT32 texnum, GLTexture_t *grtex)
 		grtex->mipmap.flags = TF_WRAPXY; // don't use the chromakey for sky
 	}
 	else
-		grtex->mipmap.flags = TF_CHROMAKEYED | TF_WRAPXY;
+		grtex->mipmap.flags = TF_CHROMAKEYED | TF_WRAPXY | TF_MIPMAPPABLE;
 
 	HWR_ResizeBlock (texture->width, texture->height, &grtex->mipmap.grInfo);
 	grtex->mipmap.width = (UINT16)blockwidth;
@@ -364,6 +396,9 @@ static void HWR_GenerateTexture(INT32 texnum, GLTexture_t *grtex)
 		RGBA_t col;
 
 		col = V_GetColor(HWR_CHROMAKEY_EQUIVALENTCOLORINDEX);
+		if (format2bpp[grtex->mipmap.grInfo.format] == 1)
+			memset(block, HWR_CHROMAKEY_EQUIVALENTCOLORINDEX, blocksize);
+		else
 		for (j = 0; j < blockheight; j++)
 		{
 			for (i = 0; i < blockwidth; i++)
@@ -399,6 +434,24 @@ static void HWR_GenerateTexture(INT32 texnum, GLTexture_t *grtex)
 				break;
 			}
 		}
+		if (!(grtex->mipmap.flags & TF_TRANSPARENT))
+			grtex->mipmap.flags |= TF_OPAQUE;
+	}
+	else if (format2bpp[grtex->mipmap.grInfo.format] == 1
+		&& (grtex->mipmap.flags & TF_CHROMAKEYED))
+	{
+		// Real chromakey-colored texels were already substituted while
+		// compositing, so any chromakey index left is an actual hole.
+		for (i = 0; i < blocksize; i++)
+		{
+			if (block[i] == HWR_PATCHES_CHROMAKEY_COLORINDEX)
+			{
+				grtex->mipmap.flags |= TF_TRANSPARENT;
+				break;
+			}
+		}
+		if (!(grtex->mipmap.flags & TF_TRANSPARENT))
+			grtex->mipmap.flags |= TF_OPAQUE;
 	}
 
 	// make it purgable from zone memory
@@ -435,6 +488,10 @@ void HWR_MakePatch (const patch_t *patch, GLPatch_t *grPatch, GLMipmap_t *grMipm
 
 		// no wrap around, no chroma key
 		grMipmap->flags = 0;
+		// Paletted patches have no alpha channel: their holes are the
+		// chromakey index MakeBlock() fills the block with.
+		if (format2bpp[patchformat] == 1)
+			grMipmap->flags = TF_CHROMAKEYED;
 		// setup the texture info
 		grMipmap->grInfo.format = patchformat;
 	}
@@ -482,6 +539,76 @@ void HWR_InitTextureCache(void)
 	gr_numtextures = 0;
 	gr_textures = NULL;
 }
+
+#ifdef DC_PVR
+// Measured via mallinfo() during a heavy stress test: freeing PU_HWRCACHE
+// blocks doesn't shrink the heap's claimed arena (this simple sbrk-backed
+// allocator never gives memory back to the OS) -- it only returns them to
+// newlib's internal free-chunk pool ("fordblks"). So the real risk isn't
+// PU_HWRCACHE's own size, it's the *free pool* running dry: once there's
+// no reusable free chunk big enough for the next allocation, malloc has to
+// grow the arena via sbrk(), which is a one-way, unrecoverable step toward
+// the hard ~9.2-9.3MB usable-heap ceiling (the executable's own code/data
+// /bss and the kernel's reserved stack already consume the rest of the
+// 16MB -- see the call site comment in HWR_RenderPlayerView()). Keeping a
+// minimum amount of free pool available, by shedding PU_HWRCACHE when it
+// gets low, lets most allocations get satisfied by reuse instead of by
+// growing the arena, which is what actually staves off the wall.
+//
+// The eviction check itself walks the whole zone block list (see
+// Z_FreeToTarget()), so it's throttled to run only occasionally rather
+// than every single frame -- once heap pressure is this tight, sub-frame
+// precision buys nothing but doing the full walk 30+ times/sec is a real
+// cost (observed adding tens of ms to frame "setup" time when done
+// unconditionally every frame).
+#define HWR_MIN_FREE_HEAP_BYTES (768 * 1024)
+#define HWR_CACHE_MIN_BYTES     (128 * 1024)
+#define HWR_EVICT_CHECK_PERIOD  8 // frames between checks
+
+// A 32MB console has ~16MB of extra sbrk() room, so growing the arena
+// there is harmless and its remaining room counts as free.
+static boolean HWR_HasExpandedRAM(void)
+{
+	static INT32 expanded = -1;
+
+	if (expanded < 0)
+	{
+		UINT32 total = 0;
+
+		I_GetFreeMem(&total);
+		expanded = total >= (32u << 20);
+	}
+	return expanded != 0;
+}
+
+void HWR_EvictExcessPatchCache(void)
+{
+	static INT32 framecount = 0;
+	struct mallinfo mi;
+	size_t free_heap, hwrcache_usage, deficit, target;
+
+	if (++framecount < HWR_EVICT_CHECK_PERIOD)
+		return;
+	framecount = 0;
+
+	if (HWR_HasExpandedRAM())
+		free_heap = I_GetFreeMem(NULL);
+	else
+	{
+		mi = mallinfo();
+		free_heap = (size_t)mi.fordblks;
+	}
+	hwrcache_usage = Z_TagUsage(PU_HWRCACHE);
+
+	if (free_heap >= HWR_MIN_FREE_HEAP_BYTES || hwrcache_usage <= HWR_CACHE_MIN_BYTES)
+		return;
+
+	deficit = HWR_MIN_FREE_HEAP_BYTES - free_heap;
+	target = (hwrcache_usage > deficit + HWR_CACHE_MIN_BYTES)
+		? hwrcache_usage - deficit : HWR_CACHE_MIN_BYTES;
+	Z_FreeToTarget(PU_HWRCACHE, target);
+}
+#endif
 
 void HWR_FreeTextureCache(void)
 {
@@ -531,6 +658,312 @@ void HWR_PrepLevelCache(size_t pnumtextures)
 		I_Error("3D can't alloc gr_textures");
 }
 
+// --------------------------------------------------------------------------
+// Force-download every wall texture & flat actually used by the level, plus
+// the (uncolored) sprite patches for every object type actually placed in
+// the level, while the loading screen is up, instead of stalling gameplay
+// the first time each one is seen. On PVR, downloading a texture means
+// twiddling every pixel on the CPU and DMA'ing it to VRAM -- doing that
+// mid-frame the first time a new wall/floor/monster comes into view is a
+// major source of exploration/combat stutter, and in busy scenes with many
+// never-before-seen enemies at once it can also blow through a frame's
+// vertex buffer budget entirely.
+//
+// Only the base (uncolored) sprite patch is precached -- per-player color-
+// mapped variants (used for recolored player skins) are rarer and still
+// download lazily; that's a much smaller, bounded cost.
+//
+// Sprite precaching stops once texture VRAM gets close to the driver's
+// eviction threshold: all of this runs inside a single "frame" (the loading
+// screen), and anything uploaded past that point would just be evicted
+// again by the first frames of play. Skipped sprites fall back to their
+// original lazy-load behaviour (from RAM where HWR_PRECACHE_RAM_BUDGET allows).
+// --------------------------------------------------------------------------
+#ifdef DC_PVR
+// The driver knows how much VRAM the current video mode leaves (only ~3.6MB
+// at 640x480) and how much its eviction keeps free.
+#define HWR_PrecacheFull() (PVR_TexturePrecacheRoom() == 0)
+#else
+#define HWR_PRECACHE_SPRITE_VRAM_BUDGET (4 * 1024 * 1024)
+#define HWR_PrecacheFull() (HWD.pfnGetTextureUsed() >= HWR_PRECACHE_SPRITE_VRAM_BUDGET)
+#endif
+
+#ifdef _arch_dreamcast
+// Once VRAM is full, the raw lumps of the remaining sprite frames are still
+// read into RAM (purgeable PU_CACHE), so a later first use only converts and
+// uploads them instead of seeking the GD-ROM, which competes with the music
+// stream and can take 150ms+ mid-level.
+#define HWR_PRECACHE_RAM_BUDGET (256 * 1024)
+#else
+#define HWR_PRECACHE_RAM_BUDGET 0
+#endif
+static size_t hwr_precache_ram;
+
+static void HWR_PrecacheSpritePatch(lumpnum_t lumpnum, const UINT8 *colormap)
+{
+	GLPatch_t *grpatch;
+	size_t len;
+
+	if (!HWR_PrecacheFull())
+	{
+		HWR_GetMappedPatch(W_CachePatchNum(lumpnum, PU_CACHE), colormap);
+		return;
+	}
+
+	grpatch = &(wadfiles[WADFILENUM(lumpnum)]->hwrcache[LUMPNUM(lumpnum)]);
+	if (grpatch->mipmap.downloaded || grpatch->mipmap.grInfo.data)
+		return;
+	len = W_LumpLength(lumpnum);
+	if (hwr_precache_ram + len > HWR_PRECACHE_RAM_BUDGET)
+		return;
+	hwr_precache_ram += len;
+	W_CacheLumpNum(lumpnum, PU_CACHE);
+}
+
+// Mark the sprite frames of the state chain from st, up to a loop, a frozen
+// state, or enough states for a full 24-frame ring spin.
+static void HWR_MarkPrecacheStates(UINT64 *spritepresent, statenum_t st)
+{
+	INT32 n;
+
+	for (n = 0; n < 32 && st > S_NULL && st < NUMSTATES; n++)
+	{
+		const state_t *state = &states[st];
+		UINT32 frame = state->frame & FF_FRAMEMASK;
+
+		if ((size_t)state->sprite < numsprites && frame < 64)
+			spritepresent[state->sprite] |= (UINT64)1 << frame;
+		if (state->tics == -1)
+			break;
+		st = state->nextstate;
+	}
+}
+
+// Mark everything an object type can show during play: its idle/chase
+// animations and what it turns into when hurt, collected, or destroyed.
+static void HWR_MarkPrecacheType(UINT64 *spritepresent, UINT8 *typedone,
+	mobjtype_t type)
+{
+	const mobjinfo_t *info;
+
+	if (type >= NUMMOBJTYPES || typedone[type])
+		return;
+	typedone[type] = 1;
+	info = &mobjinfo[type];
+	HWR_MarkPrecacheStates(spritepresent, info->spawnstate);
+	HWR_MarkPrecacheStates(spritepresent, info->seestate);
+	HWR_MarkPrecacheStates(spritepresent, info->painstate);
+	HWR_MarkPrecacheStates(spritepresent, info->meleestate);
+	HWR_MarkPrecacheStates(spritepresent, info->missilestate);
+	HWR_MarkPrecacheStates(spritepresent, info->deathstate);
+	HWR_MarkPrecacheStates(spritepresent, info->xdeathstate);
+}
+
+void HWR_PrecacheLevelTextures(void)
+{
+	char *texturepresent;
+	size_t i, j;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 precache_start = timer_us_gettime64();
+	hwr_precaching = true;
+#endif
+
+	texturepresent = calloc(numtextures, sizeof (*texturepresent));
+	if (texturepresent == NULL)
+		return; // not fatal -- textures will just download lazily instead
+
+	for (j = 0; j < numsides; j++)
+	{
+		if ((size_t)sides[j].toptexture < numtextures)
+			texturepresent[sides[j].toptexture] = 1;
+		if ((size_t)sides[j].midtexture < numtextures)
+			texturepresent[sides[j].midtexture] = 1;
+		if ((size_t)sides[j].bottomtexture < numtextures)
+			texturepresent[sides[j].bottomtexture] = 1;
+	}
+	if ((size_t)skytexture < numtextures)
+		texturepresent[skytexture] = 1;
+	// Every frame of animated walls, not just the one showing now.
+	P_MarkAnimatedTextures(texturepresent);
+
+	for (j = 0; j < numtextures; j++)
+		if (texturepresent[j])
+			HWR_GetTexture((INT32)j);
+
+	free(texturepresent);
+
+	for (i = 0; i < numlevelflats; i++)
+	{
+		if (levelflats[i].speed && levelflats[i].numpics > 1)
+		{
+			// Animated flats cycle through consecutive lumps.
+			for (j = 0; j < (size_t)levelflats[i].numpics; j++)
+				HWR_GetFlat(levelflats[i].baselumpnum + (lumpnum_t)j);
+		}
+		else
+			HWR_GetFlat(levelflats[i].lumpnum);
+	}
+
+	// The HUD and title card all appear within the first second of a level;
+	// preload their (tiny) graphics so they don't miss one glyph per frame.
+	for (i = 0; i < HU_FONTSIZE; i++)
+		if (hu_font[i])
+			HWR_GetPatch((GLPatch_t *)hu_font[i]);
+	for (i = 0; i < LT_FONTSIZE; i++)
+		if (lt_font[i])
+			HWR_GetPatch((GLPatch_t *)lt_font[i]);
+	for (i = 0; i < 10; i++)
+		if (tallnum[i])
+			HWR_GetPatch((GLPatch_t *)tallnum[i]);
+	if (sboscore)
+		HWR_GetPatch((GLPatch_t *)sboscore);
+	if (sbotime)
+		HWR_GetPatch((GLPatch_t *)sbotime);
+	if (sbocolon)
+		HWR_GetPatch((GLPatch_t *)sbocolon);
+	for (i = 0; i < MAXSKINS; i++)
+		if (faceprefix[i])
+			HWR_GetPatch((GLPatch_t *)faceprefix[i]);
+	{
+		static const char *const hudpatches[] =
+		{
+			"SBORINGS", "STLIVEX", "RRINGS", // HUD
+			"SRB2BACK", "BRDR_TL", "BRDR_T", "BRDR_TR", "BRDR_L", // menus
+			"BRDR_R", "BRDR_BL", "BRDR_B", "BRDR_BR"
+		};
+
+		for (i = 0; i < sizeof (hudpatches) / sizeof (*hudpatches); i++)
+			if (W_CheckNumForName(hudpatches[i]) != LUMPERROR)
+				HWR_GetPatch(W_CachePatchName(hudpatches[i], PU_CACHE));
+	}
+
+	{
+		UINT64 *spritepresent; // bitmask of frames worth preloading
+		UINT8 typedone[NUMMOBJTYPES];
+		boolean enemies = false;
+		thinker_t *th;
+		spriteframe_t *sf;
+		size_t k;
+
+		hwr_precache_ram = 0;
+		spritepresent = calloc(numsprites, sizeof (*spritepresent));
+		if (spritepresent == NULL)
+			return; // not fatal -- sprites will just download lazily instead
+#ifdef DC_RUNTIME_PROFILE
+		I_OutputMsg("DC PRECACHE: walls+flats %luKB\n", (unsigned long)(HWD.pfnGetTextureUsed()>>10));
+#endif
+		memset(typedone, 0, sizeof (typedone));
+		// Spawned mid-level by gameplay rather than placed in the map:
+		// scattered rings, ring sparkles, the thok trail, water splashes.
+		HWR_MarkPrecacheType(spritepresent, typedone, MT_FLINGRING);
+		HWR_MarkPrecacheType(spritepresent, typedone, MT_SPARK);
+		HWR_MarkPrecacheType(spritepresent, typedone, MT_THOK);
+		HWR_MarkPrecacheType(spritepresent, typedone, MT_SPLISH);
+
+		for (th = thinkercap.next; th != &thinkercap; th = th->next)
+		{
+			mobj_t *mo;
+
+			if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+				continue;
+			mo = (mobj_t *)th;
+			if (mo->skin)
+				continue;
+			HWR_MarkPrecacheStates(spritepresent, mo->state - states);
+			HWR_MarkPrecacheType(spritepresent, typedone, mo->type);
+			if (mo->flags & MF_ENEMY)
+				enemies = true;
+		}
+		if (enemies)
+		{
+			// Destroyed badniks explode and free an animal (see P_KillMobj).
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_EXPLODE);
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_BIRD);
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_BUNNY);
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_MOUSE);
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_CHICKEN);
+			HWR_MarkPrecacheType(spritepresent, typedone, MT_COW);
+		}
+
+		// Level objects first: they're small, and each one missed costs a
+		// disc seek (100-400ms on a GD-ROM) the first time it comes into view.
+		for (i = 0; i < numsprites; i++)
+		{
+			if (!spritepresent[i])
+				continue;
+
+			for (j = 0; j < sprites[i].numframes && j < 64; j++)
+			{
+				if (!(spritepresent[i] & ((UINT64)1 << j)))
+					continue;
+				sf = &sprites[i].spriteframes[j];
+				for (k = 0; k < 8; k++)
+					HWR_PrecacheSpritePatch(sf->lumppat[k], NULL);
+			}
+		}
+#ifdef DC_RUNTIME_PROFILE
+		I_OutputMsg("DC PRECACHE: sprites %luKB\n", (unsigned long)(HWD.pfnGetTextureUsed()>>10));
+#endif
+
+		// Skinned objects (players) draw from their skin's own sprite set
+		// through a translation colormap, so precache exactly those mapped
+		// patches (in lump order, which keeps the CD reads sequential)
+		// instead of the untranslated sprite, which is never displayed. A
+		// full skin is ~2.8MB of VRAM, so only the everyday movement frames
+		// (stand, idle tap, walk/run, spin, spring, dash, pain, fall) are preloaded,
+		// and only as far as VRAM (then the RAM budget) allows.
+		{
+			static const UINT8 skinprecacheframes[] =
+				{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 27, 31, 32};
+			const UINT8 *donemaps[MAXSKINS];
+			size_t numdone = 0;
+
+			for (th = thinkercap.next; th != &thinkercap; th = th->next)
+			{
+				mobj_t *mo;
+				const UINT8 *colormap;
+				spritedef_t *sprdef;
+
+				if (th->function.acp1 != (actionf_p1)P_MobjThinker)
+					continue;
+				mo = (mobj_t *)th;
+				if (!mo->skin)
+					continue;
+				if (mo->flags & MF_TRANSLATION)
+					colormap = translationtables[(skin_t *)mo->skin - skins] - 256 + ((INT32)mo->color<<8);
+				else
+					colormap = colormaps;
+				for (k = 0; k < numdone; k++)
+					if (donemaps[k] == colormap)
+						break;
+				if (k < numdone || numdone >= MAXSKINS)
+					continue;
+				donemaps[numdone++] = colormap;
+
+				sprdef = &((skin_t *)mo->skin)->spritedef;
+				for (j = 0; j < sizeof (skinprecacheframes); j++)
+				{
+					if (skinprecacheframes[j] >= sprdef->numframes)
+						continue;
+					sf = &sprdef->spriteframes[skinprecacheframes[j]];
+					for (k = 0; k < 8; k++)
+						HWR_PrecacheSpritePatch(sf->lumppat[k], colormap);
+				}
+			}
+		}
+#ifdef DC_RUNTIME_PROFILE
+		I_OutputMsg("DC PRECACHE: %luus vram %luKB ram %luKB%s\n",
+			(unsigned long)(timer_us_gettime64() - precache_start),
+			(unsigned long)(HWD.pfnGetTextureUsed()>>10),
+			(unsigned long)(hwr_precache_ram>>10),
+			HWR_PrecacheFull() ? " (sprite budget hit)" : "");
+		hwr_precaching = false;
+#endif
+
+		free(spritepresent);
+	}
+}
+
 void HWR_SetPalette(RGBA_t *palette)
 {
 	//Hudler: 16/10/99: added for OpenGL gamma correction
@@ -571,6 +1004,16 @@ GLTexture_t *HWR_GetTexture(INT32 tex)
 	return grtex;
 }
 
+// The texture's TF_* flags, generating it if needed but without binding it.
+UINT32 HWR_GetTextureFlags(INT32 tex)
+{
+	GLTexture_t *grtex = &gr_textures[tex];
+
+	if (!grtex->mipmap.grInfo.data && !grtex->mipmap.downloaded)
+		HWR_GenerateTexture(tex, grtex);
+	return grtex->mipmap.flags;
+}
+
 
 static void HWR_CacheFlat(GLMipmap_t *grMipmap, lumpnum_t flatlumpnum)
 {
@@ -582,7 +1025,7 @@ static void HWR_CacheFlat(GLMipmap_t *grMipmap, lumpnum_t flatlumpnum)
 	grMipmap->grInfo.largeLodLog2 = GR_LOD_LOG2_64;
 	grMipmap->grInfo.aspectRatioLog2 = GR_ASPECT_LOG2_1x1;
 	grMipmap->grInfo.format = GR_TEXFMT_P_8;
-	grMipmap->flags = TF_WRAPXY|TF_CHROMAKEYED;
+	grMipmap->flags = TF_WRAPXY|TF_CHROMAKEYED|TF_MIPMAPPABLE;
 
 	size = W_LumpLength(flatlumpnum);
 
@@ -618,8 +1061,31 @@ static void HWR_CacheFlat(GLMipmap_t *grMipmap, lumpnum_t flatlumpnum)
 		PU_HWRCACHE, &grMipmap->grInfo.data);
 
 	W_ReadLump(flatlumpnum, grMipmap->grInfo.data);
+
+	// Flats are drawn chromakeyed, so only one without any chromakey texels
+	// can skip the alpha test.
+	size = W_LumpLength(flatlumpnum);
+	if (size >= pflatsize*pflatsize && !memchr(block, HWR_PATCHES_CHROMAKEY_COLORINDEX, pflatsize*pflatsize))
+		grMipmap->flags |= TF_OPAQUE;
 }
 
+
+#ifdef DC_PVR
+// Once the PVR driver has copied a patch into VRAM it never reads the host
+// copy again, so keeping it only eats the ~9MB usable heap (several MB of
+// sprites during play, which drove the heap into xm()'s full purge). If VRAM
+// later evicts the texture, HWR_GetPatch()/HWR_LoadMappedPatch() see
+// !downloaded && !data and rebuild it from the lump.
+// On 32MB consoles the copy is kept instead, so VRAM evictions re-upload
+// without re-decoding the patch.
+static void HWR_DropUploadedPatchData(GLMipmap_t *grmip)
+{
+	if (HWR_HasExpandedRAM())
+		return;
+	if (grmip->downloaded && grmip->grInfo.data)
+		Z_Free(grmip->grInfo.data);
+}
+#endif
 
 // Download a Doom 'flat' to the hardware cache and make it ready for use
 void HWR_GetFlat(lumpnum_t flatlumpnum)
@@ -634,21 +1100,55 @@ void HWR_GetFlat(lumpnum_t flatlumpnum)
 	HWD.pfnSetTexture(grmip);
 }
 
+#ifdef DC_RUNTIME_PROFILE
+// Temporary diagnostic: name every patch that misses during gameplay, so
+// we can see what level precaching fails to cover.
+
+static UINT32 hwr_miss_read_us;
+
+static void HWR_LogPatchMiss(const GLPatch_t *gpatch, boolean mapped, UINT32 us)
+{
+	if (hwr_precaching || gamestate != GS_LEVEL)
+		return;
+	I_OutputMsg("DC MISS: %.8s%s %luus read %luus\n", W_CheckNameForNum(gpatch->patchlump),
+		mapped ? " (mapped)" : "", (unsigned long)us, (unsigned long)hwr_miss_read_us);
+}
+#endif
+
 //
 // HWR_LoadMappedPatch(): replace the skin color of the sprite in cache
 //                          : load it first in doom cache if not already
 //
 static void HWR_LoadMappedPatch(GLMipmap_t *grmip, GLPatch_t *gpatch)
 {
-	if (!grmip->downloaded && !grmip->grInfo.data)
+	boolean miss = !grmip->downloaded && !grmip->grInfo.data;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 miss_start = miss ? timer_us_gettime64() : 0;
+#endif
+
+	if (miss)
 	{
 		patch_t *patch = W_CacheLumpNum(gpatch->patchlump, PU_STATIC);
+#ifdef DC_RUNTIME_PROFILE
+		hwr_miss_read_us = (UINT32)(timer_us_gettime64() - miss_start);
+#endif
 		HWR_MakePatch(patch, gpatch, grmip);
 
 		Z_Free(patch);
 	}
 
 	HWD.pfnSetTexture(grmip);
+#ifdef DC_PVR
+	HWR_DropUploadedPatchData(grmip);
+#endif
+#ifdef DC_RUNTIME_PROFILE
+	if (miss)
+	{
+		UINT32 us = (UINT32)(timer_us_gettime64() - miss_start);
+		HWR_AddPatchCacheProfile(us);
+		HWR_LogPatchMiss(gpatch, true, us);
+	}
+#endif
 }
 
 // -----------------+
@@ -656,12 +1156,20 @@ static void HWR_LoadMappedPatch(GLMipmap_t *grmip, GLPatch_t *gpatch)
 // -----------------+
 void HWR_GetPatch(GLPatch_t *gpatch)
 {
+	boolean miss = !gpatch->mipmap.downloaded && !gpatch->mipmap.grInfo.data;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 miss_start = miss ? timer_us_gettime64() : 0;
+#endif
+
 	// is it in hardware cache
-	if (!gpatch->mipmap.downloaded && !gpatch->mipmap.grInfo.data)
+	if (miss)
 	{
 		// load the software patch, PU_STATIC or the Z_Malloc for hardware patch will
 		// flush the software patch before the conversion! oh yeah I suffered
 		patch_t *ptr = W_CacheLumpNum(gpatch->patchlump, PU_STATIC);
+#ifdef DC_RUNTIME_PROFILE
+		hwr_miss_read_us = (UINT32)(timer_us_gettime64() - miss_start);
+#endif
 		HWR_MakePatch(ptr, gpatch, &gpatch->mipmap);
 
 		// this is inefficient.. but the hardware patch in heap is purgeable so it should
@@ -670,6 +1178,17 @@ void HWR_GetPatch(GLPatch_t *gpatch)
 	}
 
 	HWD.pfnSetTexture(&gpatch->mipmap);
+#ifdef DC_PVR
+	HWR_DropUploadedPatchData(&gpatch->mipmap);
+#endif
+#ifdef DC_RUNTIME_PROFILE
+	if (miss)
+	{
+		UINT32 us = (UINT32)(timer_us_gettime64() - miss_start);
+		HWR_AddPatchCacheProfile(us);
+		HWR_LogPatchMiss(gpatch, false, us);
+	}
+#endif
 }
 
 
@@ -686,6 +1205,13 @@ void HWR_GetMappedPatch(GLPatch_t *gpatch, const UINT8 *colormap)
 		HWR_GetPatch(gpatch);
 		return;
 	}
+
+#ifdef DC_PVR
+	// Share the untranslated texture and translate through a CLUT bank.
+	HWR_GetPatch(gpatch);
+	if (HWD.pfnSetTexturePalette(colormap))
+		return;
+#endif
 
 	// search for the mimmap
 	// skip the first (no colormap translated)

@@ -166,55 +166,87 @@ static void HWR_FreePoly(poly_t *poly)
 }
 
 
-// Return interception along bsp line,
-// with the polygon segment
-//
-static float bspfrac;
-static polyvertex_t *fracdivline(fdivline_t *bsp, polyvertex_t *v1,
-	polyvertex_t *v2)
+// Distance tolerance (in map units) under which a polygon vertex counts as
+// lying on a splitting line. The Dreamcast build uses -m4-single-only, so
+// "double" is only single precision; the old intersection-based splitter
+// compared intercepts for exact equality and could collapse a polygon to a
+// single point, which then also shrank the node's bbox to that point and
+// culled the subtree's walls and flats.
+#define POLY_SPLIT_EPSILON 0.01f
+
+static float *polydist = NULL;
+static INT32 polydistsize = 0;
+
+// Signed distance of each poly vertex from the line through (x, y) along
+// (dx, dy). Negative is the right (front) side, matching R_PointOnSide.
+static boolean PolyLineDistances(const poly_t *poly, float x, float y,
+	float dx, float dy)
 {
-	static polyvertex_t pt;
-	double frac;
-	double num;
-	double den;
-	double v1x,v1y,v1dx,v1dy;
-	double v2x,v2y,v2dx,v2dy;
+	float len = (float)sqrt(dx*dx + dy*dy);
+	INT32 i;
 
-	// a segment of a polygon
-	v1x  = v1->x;
-	v1y  = v1->y;
-	v1dx = v2->x - v1->x;
-	v1dy = v2->y - v1->y;
+	if (len <= 0.0f)
+		return false;
+	dx /= len;
+	dy /= len;
+	if (poly->numpts > polydistsize)
+	{
+		polydistsize = poly->numpts;
+		polydist = realloc(polydist, polydistsize * sizeof (*polydist));
+		if (!polydist)
+			I_Error("PolyLineDistances: out of memory\n");
+	}
+	for (i = 0; i < poly->numpts; i++)
+		polydist[i] = dx * (poly->pts[i].y - y) - dy * (poly->pts[i].x - x);
+	return true;
+}
 
-	// the bsp partition line
-	v2x  = bsp->x;
-	v2y  = bsp->y;
-	v2dx = bsp->dx;
-	v2dy = bsp->dy;
+// Clips a convex poly (whose distances are in polydist) to one side of the
+// line: side < 0 keeps the front (right) half, side > 0 the back half.
+// Vertices within POLY_SPLIT_EPSILON of the line are kept on both sides.
+static poly_t *ClipPolyToSide(const poly_t *poly, INT32 side)
+{
+	INT32 i, j, n = 0;
+	poly_t *out;
+	polyvertex_t *pv;
 
-	den = v2dy*v1dx - v2dx*v1dy;
-	if (den == 0)
-		return NULL;       // parallel
+	for (i = 0; i < poly->numpts; i++)
+	{
+		float di = polydist[i] * side, dj;
 
-	// first check the frac along the polygon segment,
-	// (do not accept hit with the extensions)
-	num = (v2x - v1x)*v2dy + (v1y - v2y)*v2dx;
-	frac = num / den;
-	if (frac < 0 || frac > 1)
+		j = (i + 1 == poly->numpts) ? 0 : i + 1;
+		dj = polydist[j] * side;
+		if (di >= -POLY_SPLIT_EPSILON)
+			n++;
+		if ((di > POLY_SPLIT_EPSILON && dj < -POLY_SPLIT_EPSILON)
+			|| (di < -POLY_SPLIT_EPSILON && dj > POLY_SPLIT_EPSILON))
+			n++;
+	}
+	if (n < 3)
 		return NULL;
 
-	// now get the frac along the BSP line
-	// which is useful to determine what is left, what is right
-	num = (v2x - v1x)*v1dy + (v1y - v2y)*v1dx;
-	frac = num / den;
-	bspfrac = (float)frac;
+	out = HWR_AllocPoly(n);
+	pv = out->pts;
+	for (i = 0; i < poly->numpts; i++)
+	{
+		float di = polydist[i] * side, dj;
 
+		j = (i + 1 == poly->numpts) ? 0 : i + 1;
+		dj = polydist[j] * side;
+		if (di >= -POLY_SPLIT_EPSILON)
+			*pv++ = poly->pts[i];
+		if ((di > POLY_SPLIT_EPSILON && dj < -POLY_SPLIT_EPSILON)
+			|| (di < -POLY_SPLIT_EPSILON && dj > POLY_SPLIT_EPSILON))
+		{
+			float t = di / (di - dj);
 
-	// find the interception point along the partition line
-	pt.x = (float)(v2x + v2dx*frac);
-	pt.y = (float)(v2y + v2dy*frac);
-
-	return &pt;
+			pv->x = poly->pts[i].x + (poly->pts[j].x - poly->pts[i].x) * t;
+			pv->y = poly->pts[i].y + (poly->pts[j].y - poly->pts[i].y) * t;
+			pv->z = poly->pts[i].z + (poly->pts[j].z - poly->pts[i].z) * t;
+			pv++;
+		}
+	}
+	return out;
 }
 
 #if 0
@@ -274,165 +306,41 @@ static void SplitPoly (fdivline_t *bsp,         //splitting parametric line
                        poly_t **frontpoly,      //return one poly here
                        poly_t **backpoly)       //return the other here
 {
-	INT32      i,j;
-	polyvertex_t *pv;
+	INT32 i;
+	boolean hasfront = false, hasback = false;
 
-	INT32          ps = -1,pe = -1;
-	INT32          nptfront,nptback;
-	polyvertex_t vs = {0,0,0};
-	polyvertex_t ve = {0,0,0};
-	polyvertex_t lastpv = {0,0,0};
-	float        fracs = 0.0f,frace = 0.0f; //used to tell which poly is on
-	                                        // the front side of the bsp partition line
-	INT32         psonline = 0, peonline = 0;
-
+	if (!PolyLineDistances(poly, bsp->x, bsp->y, bsp->dx, bsp->dy))
+	{
+		*frontpoly = poly;
+		*backpoly = NULL;
+		return;
+	}
 	for (i = 0; i < poly->numpts; i++)
 	{
-		j = i + 1;
-		if (j == poly->numpts) j = 0;
-
-		// start & end points
-		pv = fracdivline(bsp, &poly->pts[i], &poly->pts[j]);
-
-		if (pv)
-		{
-			if (ps < 0)
-			{
-				// first point
-				ps = i;
-				vs = *pv;
-				fracs = bspfrac;
-			}
-			else
-			{
-				//the partition line traverse a junction between two segments
-				// or the two points are so close, they can be considered as one
-				// thus, don't accept, since split 2 must be another vertex
-				if (SameVertice(pv, &lastpv))
-				{
-					if (pe < 0)
-					{
-						ps = i;
-						psonline = 1;
-					}
-					else
-					{
-						pe = i;
-						peonline = 1;
-					}
-				}
-				else
-				{
-					if (pe < 0)
-					{
-						pe = i;
-						ve = *pv;
-						frace = bspfrac;
-					}
-					else
-					{
-					// a frac, not same vertice as last one
-					// we already got pt2 so pt 2 is not on the line,
-					// so we probably got back to the start point
-					// which is on the line
-						if (SameVertice(pv, &vs))
-							psonline = 1;
-						break;
-					}
-				}
-			}
-
-			// remember last point intercept to detect identical points
-			lastpv = *pv;
-		}
+		if (polydist[i] < -POLY_SPLIT_EPSILON)
+			hasfront = true;
+		else if (polydist[i] > POLY_SPLIT_EPSILON)
+			hasback = true;
 	}
 
-	// no split: the partition line is either parallel and
-	// aligned with one of the poly segments, or the line is totally
-	// out of the polygon and doesn't traverse it (happens if the bsp
-	// is fooled by some trick where the sidedefs don't point to
-	// the right sectors)
-	if (ps < 0)
+	// no split: the poly lies entirely on one side (or on the line, which
+	// happens with 'broken' BSPs such as the deep water trick)
+	if (!hasback)
 	{
-		//I_Error("SplitPoly: did not split polygon (%d %d)\n"
-		//        "debugpos %d",ps,pe,debugpos);
-
-		// this eventually happens with 'broken' BSP's that accept
-		// linedefs where each side point the same sector, that is:
-		// the deep water effect with the original Doom
-
-		/// \todo make sure front poly is to front of partition line?
-
 		*frontpoly = poly;
 		*backpoly = NULL;
 		return;
 	}
-
-	if (ps >= 0 && pe < 0)
+	if (!hasfront)
 	{
-		//I_Error("SplitPoly: only one point for split line (%d %d)", ps, pe);
-		*frontpoly = poly;
-		*backpoly = NULL;
-		return;
-	}
-	if (pe <= ps)
-		I_Error("SplitPoly: invalid splitting line (%d %d)", ps, pe);
-
-	// number of points on each side, _not_ counting those
-	// that may lie just one the line
-	nptback  = pe - ps - peonline;
-	nptfront = poly->numpts - peonline - psonline - nptback;
-
-	if (nptback > 0)
-		*backpoly = HWR_AllocPoly(2 + nptback);
-	else
-		*backpoly = NULL;
-	if (nptfront)
-		*frontpoly = HWR_AllocPoly(2 + nptfront);
-	else
 		*frontpoly = NULL;
-
-	// generate FRONT poly
-	if (*frontpoly)
-	{
-		pv = (*frontpoly)->pts;
-		*pv++ = vs;
-		*pv++ = ve;
-		i = pe;
-		do
-		{
-			if (++i == poly->numpts)
-				i = 0;
-			*pv++ = poly->pts[i];
-		} while (i != ps && --nptfront);
+		*backpoly = poly;
+		return;
 	}
 
-	// generate BACK poly
-	if (*backpoly)
-	{
-		pv = (*backpoly)->pts;
-		*pv++ = ve;
-		*pv++ = vs;
-		i = ps;
-		do
-		{
-			if (++i == poly->numpts)
-				i = 0;
-			*pv++ = poly->pts[i];
-		} while (i != pe && --nptback);
-	}
-
-	// make sure frontpoly is the one on the 'right' side
-	// of the partition line
-	if (fracs > frace)
-	{
-		poly_t *swappoly;
-		swappoly = *backpoly;
-		*backpoly = *frontpoly;
-		*frontpoly = swappoly;
-	}
-
-	HWR_FreePoly (poly);
+	*frontpoly = ClipPolyToSide(poly, -1);
+	*backpoly = ClipPolyToSide(poly, 1);
+	HWR_FreePoly(poly);
 }
 
 
@@ -443,112 +351,37 @@ static void SplitPoly (fdivline_t *bsp,         //splitting parametric line
 //
 static poly_t *CutOutSubsecPoly(seg_t *lseg, INT32 count, poly_t *poly)
 {
-	INT32 i, j;
-
-	polyvertex_t *pv;
-
-	INT32 nump = 0, ps, pe;
-	polyvertex_t vs = {0, 0, 0}, ve = {0, 0, 0},
-		p1 = {0, 0, 0}, p2 = {0, 0, 0};
-	float fracs = 0.0f;
-
-	fdivline_t cutseg; // x, y, dx, dy as start of node_t struct
-
-	poly_t *temppoly;
-
 	// for each seg of the subsector
 	for (; count--; lseg++)
 	{
-		//x,y,dx,dy (like a divline)
 		line_t *line = lseg->linedef;
-		p1.x = FIXED_TO_FLOAT(lseg->side ? line->v2->x : line->v1->x);
-		p1.y = FIXED_TO_FLOAT(lseg->side ? line->v2->y : line->v1->y);
-		p2.x = FIXED_TO_FLOAT(lseg->side ? line->v1->x : line->v2->x);
-		p2.y = FIXED_TO_FLOAT(lseg->side ? line->v1->y : line->v2->y);
+		float x1 = FIXED_TO_FLOAT(lseg->side ? line->v2->x : line->v1->x);
+		float y1 = FIXED_TO_FLOAT(lseg->side ? line->v2->y : line->v1->y);
+		float x2 = FIXED_TO_FLOAT(lseg->side ? line->v1->x : line->v2->x);
+		float y2 = FIXED_TO_FLOAT(lseg->side ? line->v1->y : line->v2->y);
+		boolean hasback = false;
+		poly_t *front;
+		INT32 i;
 
-		cutseg.x = p1.x;
-		cutseg.y = p1.y;
-		cutseg.dx = p2.x - p1.x;
-		cutseg.dy = p2.y - p1.y;
-
-		// see if it cuts the convex poly
-		ps = -1;
-		pe = -1;
+		if (!PolyLineDistances(poly, x1, y1, x2 - x1, y2 - y1))
+			continue;
 		for (i = 0; i < poly->numpts; i++)
+			if (polydist[i] > POLY_SPLIT_EPSILON)
+				hasback = true;
+		if (!hasback)
+			continue;
+
+		// keep the part in front of the seg (inside the sector); if the
+		// cut would leave nothing, the seg is inconsistent with the BSP,
+		// so keep the poly as it is
+		front = ClipPolyToSide(poly, -1);
+		if (!front)
 		{
-			j = i + 1;
-			if (j == poly->numpts)
-				j = 0;
-
-			pv = fracdivline(&cutseg, &poly->pts[i], &poly->pts[j]);
-
-			if (pv)
-			{
-				if (ps < 0)
-				{
-					ps = i;
-					vs = *pv;
-					fracs = bspfrac;
-				}
-				else
-				{
-					//frac 1 on previous segment,
-					//     0 on the next,
-					//the split line goes through one of the convex poly
-					// vertices, happens quite often since the convex
-					// poly is already adjacent to the subsector segs
-					// on most borders
-					if (SameVertice(pv, &vs))
-						continue;
-
-					if (fracs <= bspfrac)
-					{
-						nump = 2 + poly->numpts - (i-ps);
-						pe = ps;
-						ps = i;
-						ve = *pv;
-					}
-					else
-					{
-						nump = 2 + (i-ps);
-						pe = i;
-						ve = vs;
-						vs = *pv;
-					}
-					//found 2nd point
-					break;
-				}
-			}
+			skipcut++;
+			continue;
 		}
-
-		// there was a split
-		if (ps >= 0)
-		{
-			//need 2 points
-			if (pe >= 0)
-			{
-				// generate FRONT poly
-				temppoly = HWR_AllocPoly(nump);
-				pv = temppoly->pts;
-				*pv++ = vs;
-				*pv++ = ve;
-				do
-				{
-					if (++ps == poly->numpts)
-						ps = 0;
-					*pv++ = poly->pts[ps];
-				} while (ps != pe);
-				HWR_FreePoly(poly);
-				poly = temppoly;
-			}
-			//hmmm... maybe we should NOT accept this, but this happens
-			// only when the cut is not needed it seems (when the cut
-			// line is aligned to one of the borders of the poly, and
-			// only some times..)
-			else
-				skipcut++;
-			//    I_Error("CutOutPoly: only one point for split line (%d %d) %d", ps, pe, debugpos);
-		}
+		HWR_FreePoly(poly);
+		poly = front;
 	}
 	return poly;
 }
@@ -651,56 +484,49 @@ static void WalkBSPNode(INT32 bspnum, poly_t *poly, UINT16 *leafnode, fixed_t *b
 				V_DrawString(x-50, y, V_YELLOWMAP, "Loading...");
 				V_DrawString(x+50-V_StringWidth(s), y, V_YELLOWMAP, s);
 
-				V_DrawCenteredString(BASEVIDWIDTH/2, 40, V_YELLOWMAP, "OPENGL MODE IS INCOMPLETE");
-				V_DrawCenteredString(BASEVIDWIDTH/2, 50, V_YELLOWMAP, "AND MAY CRASH YOUR");
-				V_DrawCenteredString(BASEVIDWIDTH/2, 60, V_YELLOWMAP, "COMPUTER.");
-				V_DrawCenteredString(BASEVIDWIDTH/2, 80, V_YELLOWMAP, "USE AT OWN RISK.");
-
 				I_UpdateNoVsync();
 			}
 		}
-		M_ClearBox(bbox);
+		// Grow (never shrink) the nodebuilder's bbox to cover the plane
+		// polygon. The bbox also drives BSP visibility culling, so a
+		// degenerate polygon must not make the subsector's walls vanish.
 		poly = extrasubsectors[bspnum&~NF_SUBSECTOR].planepoly;
-
-		for (i = 0, pt = poly->pts; i < poly->numpts; i++,pt++)
-			M_AddToBox(bbox, FLOAT_TO_FIXED(pt->x), FLOAT_TO_FIXED(pt->y));
+		if (poly)
+			for (i = 0, pt = poly->pts; i < poly->numpts; i++,pt++)
+				M_AddToBox(bbox, FLOAT_TO_FIXED(pt->x), FLOAT_TO_FIXED(pt->y));
 
 		return;
 	}
 
 	bsp = &nodes[bspnum];
 	SearchDivline(bsp, &fdivline);
-	SplitPoly(&fdivline, poly, &frontpoly, &backpoly);
+	if (poly)
+		SplitPoly(&fdivline, poly, &frontpoly, &backpoly);
+	else
+		frontpoly = backpoly = NULL;
 	poly = NULL;
 
 	//debug
 	if (!backpoly)
 		nobackpoly++;
 
-	// Recursively divide front space.
-	if (frontpoly)
-	{
-		WalkBSPNode(bsp->children[0], frontpoly, &bsp->children[0],bsp->bbox[0]);
+	// Recursively divide front space. The front poly can only be missing
+	// with a broken BSP; still walk the subtree so its bboxes are merged.
+	WalkBSPNode(bsp->children[0], frontpoly, &bsp->children[0],bsp->bbox[0]);
 
-		// copy child bbox
-		M_Memcpy(bbox, bsp->bbox[0], 4*sizeof (fixed_t));
-	}
-	else
-		I_Error("WalkBSPNode: no front poly?");
+	// copy child bbox
+	M_Memcpy(bbox, bsp->bbox[0], 4*sizeof (fixed_t));
 
 	// Recursively divide back space.
-	if (backpoly)
-	{
-		// Correct back bbox to include floor/ceiling convex polygon
-		WalkBSPNode(bsp->children[1], backpoly, &bsp->children[1],
-			bsp->bbox[1]);
+	// Correct back bbox to include floor/ceiling convex polygon
+	WalkBSPNode(bsp->children[1], backpoly, &bsp->children[1],
+		bsp->bbox[1]);
 
-		// enlarge bbox with seconde child
-		M_AddToBox(bbox, bsp->bbox[1][BOXLEFT  ],
-			bsp->bbox[1][BOXTOP   ]);
-		M_AddToBox(bbox, bsp->bbox[1][BOXRIGHT ],
-			bsp->bbox[1][BOXBOTTOM]);
-	}
+	// enlarge bbox with seconde child
+	M_AddToBox(bbox, bsp->bbox[1][BOXLEFT  ],
+		bsp->bbox[1][BOXTOP   ]);
+	M_AddToBox(bbox, bsp->bbox[1][BOXRIGHT ],
+		bsp->bbox[1][BOXBOTTOM]);
 }
 
 // FIXME: use Z_Malloc() STATIC ?

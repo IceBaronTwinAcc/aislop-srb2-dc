@@ -69,6 +69,9 @@ EXPORT void HWRAPI(DrawMD2) (INT32 *gl_cmd_buffer, md2_frame_t *frame, FTransfor
 EXPORT void HWRAPI(DrawMD2i) (INT32 *gl_cmd_buffer, md2_frame_t *frame, UINT32 duration, UINT32 tics, md2_frame_t *nextframe, FTransform *pos, float scale, UINT8 flipped, UINT8 *color);
 EXPORT void HWRAPI(SetTransform) (FTransform *ptransform);
 EXPORT INT32 HWRAPI(GetTextureUsed) (void);
+#ifdef DC_PVR
+EXPORT boolean HWRAPI(SetTexturePalette) (const UINT8 *colormap);
+#endif
 EXPORT INT32 HWRAPI(GetRenderVersion) (void);
 
 #ifdef VID_X11 // ifdef to be removed as soon as windoze supports that as well
@@ -108,6 +111,9 @@ struct hwdriver_s
 	DrawMD2i            pfnDrawMD2i;
 	SetTransform        pfnSetTransform;
 	GetTextureUsed      pfnGetTextureUsed;
+#ifdef DC_PVR
+	SetTexturePalette   pfnSetTexturePalette;
+#endif
 	GetRenderVersion    pfnGetRenderVersion;
 #ifdef _WINDOWS
 	GetModeList         pfnGetModeList;

@@ -48,6 +48,10 @@
 #include "m_argv.h"
 #include "p_setup.h"
 
+#ifdef DC_RUNTIME_PROFILE
+#include <arch/timer.h>
+#endif
+
 #ifdef _XBOX
 #include "sdl/SRB2XBOX/xboxhelp.h"
 #endif
@@ -3391,8 +3395,15 @@ static void SV_Maketic(void)
 	maketic++;
 }
 
+#ifdef DC_RUNTIME_PROFILE
+static dc_tic_profile_t dc_tic_profile;
+#endif
+
 void TryRunTics(tic_t realtics)
 {
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 phase_start;
+#endif
 	// the machine has lagged but it is not so bad
 	if (realtics > TICRATE/7) // FIXME: consistency failure!!
 	{
@@ -3412,7 +3423,13 @@ void TryRunTics(tic_t realtics)
 			D_MapChange(-1, 0, ultimatemode, 0, 2, false, fromlevelselect); // finish the map change
 	}
 
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
 	NetUpdate();
+#ifdef DC_RUNTIME_PROFILE
+	dc_tic_profile.net_us += (UINT32)(timer_us_gettime64() - phase_start);
+#endif
 
 	if (demoplayback)
 	{
@@ -3423,7 +3440,13 @@ void TryRunTics(tic_t realtics)
 		tictoclear = firstticstosend;
 	}
 
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
 	GetPackets();
+#ifdef DC_RUNTIME_PROFILE
+	dc_tic_profile.packet_us += (UINT32)(timer_us_gettime64() - phase_start);
+#endif
 
 #ifdef DEBUGFILE
 	if (debugfile && (realtics || neededtic > gametic))
@@ -3446,17 +3469,52 @@ void TryRunTics(tic_t realtics)
 			{
 				DEBFILE(va("============ Running tic %d (local %d)\n", gametic, localgametic));
 
+#ifdef DC_RUNTIME_PROFILE
+				phase_start = timer_us_gettime64();
+#endif
 				G_Ticker();
+#ifdef DC_RUNTIME_PROFILE
+				{
+					UINT32 game_us = (UINT32)(timer_us_gettime64() - phase_start);
+					dc_tic_profile.game_us += game_us;
+					if (game_us > dc_tic_profile.game_max_us)
+						dc_tic_profile.game_max_us = game_us;
+					dc_tic_profile.tic_count++;
+					phase_start = timer_us_gettime64();
+				}
+#endif
 				ExtraDataTicker();
+#ifdef DC_RUNTIME_PROFILE
+				dc_tic_profile.extra_us +=
+					(UINT32)(timer_us_gettime64() - phase_start);
+#endif
 				gametic++;
 				// skip paused tic in a demo
 				if (demoplayback && paused)
 					neededtic++;
 				else
+#ifdef DC_RUNTIME_PROFILE
+				{
+					phase_start = timer_us_gettime64();
 					consistancy[gametic%BACKUPTICS] = Consistancy();
+					dc_tic_profile.consistency_us +=
+						(UINT32)(timer_us_gettime64() - phase_start);
+				}
+#else
+					consistancy[gametic%BACKUPTICS] = Consistancy();
+#endif
 			}
 	}
+
 }
+
+#ifdef DC_RUNTIME_PROFILE
+void D_ReadTicProfile(dc_tic_profile_t *profile)
+{
+	*profile = dc_tic_profile;
+	memset(&dc_tic_profile, 0, sizeof dc_tic_profile);
+}
+#endif
 
 #ifdef NEWPING
 static inline void PingUpdate(void)

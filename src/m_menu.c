@@ -5314,6 +5314,27 @@ static void M_DrawSlider(INT32 x, INT32 y, const consvar_t *cv)
 //added : 10-02-98: note: alphaKey member is the y offset
 static menuitem_t VideoOptionsMenu[] =
 {
+#ifdef DC
+	// The Dreamcast has no windowed mode or PC video mode list.
+#if defined (HWRENDER) && defined (SHUFFLE)
+	{IT_CALL|IT_WHITESTRING, NULL, "3D Card Options...",  M_OpenGLOption,     0},
+#endif
+	{IT_STRING | IT_CVAR | IT_CV_SLIDER,
+	                         NULL, "Brightness",          &cv_usegamma,      20},
+
+	{IT_STRING | IT_CVAR,    NULL, "V-SYNC",              &cv_vidwait,       30},
+#ifdef DC_PVR
+	{IT_STRING | IT_CVAR,    NULL, "Refresh Rate",        &cv_grrefreshrate, 40},
+	{IT_STRING | IT_CVAR,    NULL, "Half-Rate Frame Cap", &cv_grhalfrate,    50},
+	{IT_STRING | IT_CVAR,    NULL, "Resolution",          &cv_grresolution,  60},
+	{IT_STRING | IT_CVAR,    NULL, "Screen Size",         &cv_grscreensize,  70},
+#endif
+
+	{IT_STRING | IT_CVAR,    NULL, "Rain/Snow Density",   &cv_precipdensity, 80},
+	{IT_STRING | IT_CVAR,    NULL, "Rain/Snow Draw Dist", &cv_precipdist,    90},
+	{IT_STRING | IT_CVAR,    NULL, "TPS Meter",           &cv_ticrate,       100},
+	{IT_STRING | IT_CVAR,    NULL, "FPS Meter",           &cv_fpsmeter,      110},
+#else
 	// Tails
 	{IT_STRING | IT_SUBMENU, NULL, "Video Modes...",      &VidModeDef,        0},
 #if defined (__unix__) || defined (UNIXCOMMON) || defined (SDL)
@@ -5327,10 +5348,11 @@ static menuitem_t VideoOptionsMenu[] =
 	                         NULL, "Brightness",          &cv_usegamma,      40},
 
 	{IT_STRING | IT_CVAR,    NULL, "V-SYNC",              &cv_vidwait,       50},
-
 	{IT_STRING | IT_CVAR,    NULL, "Rain/Snow Density",   &cv_precipdensity, 80}, // Changed all to normal string Tails 11-30-2000
 	{IT_STRING | IT_CVAR,    NULL, "Rain/Snow Draw Dist", &cv_precipdist,    90}, // Changed all to normal string Tails 11-30-2000
-	{IT_STRING | IT_CVAR,    NULL, "FPS Meter",           &cv_ticrate,       100},
+	{IT_STRING | IT_CVAR,    NULL, "TPS Meter",           &cv_ticrate,       100},
+	{IT_STRING | IT_CVAR,    NULL, "FPS Meter",           &cv_fpsmeter,      110},
+#endif
 };
 
 menu_t VideoOptionsDef =
@@ -6823,7 +6845,11 @@ static void M_DrawLoad(void)
 
 	M_DrawGenericMenu();
 
+#ifdef DC
+	V_DrawCenteredString(BASEVIDWIDTH/2, 40, 0, "Press X to delete a save.");
+#else
 	V_DrawCenteredString(BASEVIDWIDTH/2, 40, 0, "Hit backspace to delete a save.");
+#endif
 
 	for (i = 0; i < load_end - 1; i++) //nosave is the last one.
 	{
@@ -7025,7 +7051,12 @@ static void M_SaveGameDeleteResponse(INT32 ch)
 {
 	char name[256];
 
+#ifdef DC
+	// A arrives as KEY_ENTER.
+	if (ch != 'y' && ch != KEY_ENTER)
+#else
 	if (ch != 'y')
+#endif
 		return;
 
 	// delete savegame
@@ -7513,11 +7544,32 @@ boolean M_Responder(event_t *ev)
 				ch = KEY_ENTER;
 				break;
 			case KEY_JOY1 + 3:
-				ch = 'n';
+				// Joystick button 4 (the Dreamcast Start button) toggles the
+				// pause menu, and still answers "no" to message boxes.
+				if (!menuactive)
+					ch = KEY_ESCAPE;
+				else if (currentMenu->menuitems[itemOn].status == IT_MSGHANDLER)
+					ch = 'n';
+				else
+				{
+					M_ClearMenus(true);
+					return true;
+				}
 				break;
 			case KEY_MOUSE1 + 1:
-			case KEY_JOY1 + 1:
 				ch = KEY_BACKSPACE;
+				break;
+#ifdef DC
+			case KEY_JOY1 + 6:
+				// The Dreamcast X button deletes the highlighted save slot.
+				if (menuactive && currentMenu == &LoadDef)
+					ch = KEY_BACKSPACE;
+				break;
+#endif
+			case KEY_JOY1 + 1:
+				// Joystick button 2 (the Dreamcast B button) backs out of
+				// menus; outside them the mapping is unchanged.
+				ch = menuactive ? KEY_ESCAPE : KEY_BACKSPACE;
 				break;
 			case KEY_HAT1:
 				ch = KEY_UPARROW;
@@ -7883,10 +7935,15 @@ boolean M_Responder(event_t *ev)
 			}
 			else if (currentMenu == &LoadDef)
 			{
-				if (curSaveSelected != 5) //Don't delete the "No Save" option.
+				// Don't delete the "No Save" option or an empty slot.
+				if (itemOn != load_end - 1 && LoadGameMenu[itemOn].status)
 				{
 					curSaveSelected = itemOn; // Eww eww!
+#ifdef DC
+					M_StartMessage("Are you sure you want to delete\nthis save game?\n(A: Yes, B: No)\n",M_SaveGameDeleteResponse,MM_YESNO);
+#else
 					M_StartMessage("Are you sure you want to delete\nthis save game?\n(Y/N)\n",M_SaveGameDeleteResponse,MM_YESNO);
+#endif
 					return true;
 				}
 			}
@@ -8051,9 +8108,12 @@ void M_ClearMenus(boolean callexitmenufunc)
 	if (currentMenu->quitroutine && callexitmenufunc && !currentMenu->quitroutine())
 		return; // we can't quit this menu (also used to set parameter from the menu)
 
-#ifndef DC // Save the config file. I'm sick of crashing the game later and losing all my changes!
+#ifdef _arch_dreamcast
+	// VMU writes are slow, so only rewrite the config when it changed.
+	M_SaveConfigIfChanged();
+#elif !defined (DC) // Save the config file. I'm sick of crashing the game later and losing all my changes!
 	COM_BufAddText(va("saveconfig \"%s\" -silent\n", configfile));
-#endif //Alam: But not on the Dreamcast's VMUs
+#endif
 
 	if (currentMenu != &MessageDef)
 		menuactive = false;
@@ -8071,6 +8131,11 @@ void M_SetupNextMenu(menu_t *menudef)
 		if (!currentMenu->quitroutine())
 			return; // we can't quit this menu (also used to set parameter from the menu)
 	}
+#ifdef _arch_dreamcast
+	// Backing out of a settings submenu keeps its changes.
+	if (menudef == currentMenu->prevMenu)
+		M_SaveConfigIfChanged();
+#endif
 	currentMenu = menudef;
 	itemOn = currentMenu->lastOn;
 
@@ -8153,6 +8218,15 @@ static void M_HandleFogColor(INT32 choice);
 static menuitem_t OpenGLOptionsMenu[] =
 {
 	{IT_STRING|IT_CVAR,         NULL, "Field of view",   &cv_grfov,            10},
+#ifdef DC_PVR
+	// Color depth and texture filtering are fixed by the PVR renderer.
+	{IT_STRING|IT_CVAR,         NULL, "Mipmaps",         &cv_grmipmaps,        20},
+	{IT_STRING|IT_CVAR|IT_CV_SLIDER,
+	                            NULL, "Translucent HUD", &cv_grtranslucenthud, 30},
+	{IT_STRING|IT_CVAR,         NULL, "Render Distance", &cv_hwrenderdist,     40},
+	{IT_STRING|IT_CVAR,         NULL, "Distance Fog",    &cv_grfog,            50},
+	{IT_SUBMENU|IT_WHITESTRING, NULL, "Gamma...",        &OGL_ColorDef,        70},
+#else
 	{IT_STRING|IT_CVAR,         NULL, "Quality",         &cv_scr_depth,        20},
 	{IT_STRING|IT_CVAR,         NULL, "Texture Filter",  &cv_grfiltermode,     30},
 	{IT_STRING|IT_CVAR,         NULL, "Anisotropic",     &cv_granisotropicmode,40},
@@ -8163,6 +8237,7 @@ static menuitem_t OpenGLOptionsMenu[] =
 	                            NULL, "Translucent HUD", &cv_grtranslucenthud, 60},
 	{IT_SUBMENU|IT_WHITESTRING, NULL, "Fog...",          &OGL_FogDef,          80},
 	{IT_SUBMENU|IT_WHITESTRING, NULL, "Gamma...",        &OGL_ColorDef,        90},
+#endif
 };
 
 static menuitem_t OGL_FogMenu[] =

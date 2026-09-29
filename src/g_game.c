@@ -206,6 +206,7 @@ boolean CheckForQuicksand;
 boolean CheckForMarioBlocks;
 boolean CheckForFloatBob;
 boolean CheckForReverseGravity;
+boolean CheckForHeatLines;
 
 // Powerup durations
 tic_t invulntics = 20*TICRATE;
@@ -318,13 +319,8 @@ consvar_t cv_mousemove = {"mousemove", "On", CV_SAVE, CV_OnOff, NULL, 0, NULL, N
 consvar_t cv_mousemove2 = {"mousemove2", "On", CV_SAVE, CV_OnOff, NULL, 0, NULL, NULL, 0, 0, NULL};
 consvar_t cv_analog = {"analog", "Off", CV_CALL, CV_OnOff, Analog_OnChange, 0, NULL, NULL, 0, 0, NULL};
 consvar_t cv_analog2 = {"analog2", "Off", CV_CALL, CV_OnOff, Analog2_OnChange, 0, NULL, NULL, 0, 0, NULL};
-#ifdef DC
-consvar_t cv_useranalog = {"useranalog", "On", CV_SAVE|CV_CALL, CV_OnOff, UserAnalog_OnChange, 0, NULL, NULL, 0, 0, NULL};
-consvar_t cv_useranalog2 = {"useranalog2", "On", CV_SAVE|CV_CALL, CV_OnOff, UserAnalog2_OnChange, 0, NULL, NULL, 0, 0, NULL};
-#else
 consvar_t cv_useranalog = {"useranalog", "Off", CV_SAVE|CV_CALL, CV_OnOff, UserAnalog_OnChange, 0, NULL, NULL, 0, 0, NULL};
 consvar_t cv_useranalog2 = {"useranalog2", "Off", CV_SAVE|CV_CALL, CV_OnOff, UserAnalog2_OnChange, 0, NULL, NULL, 0, 0, NULL};
-#endif
 
 typedef enum
 {
@@ -981,6 +977,42 @@ void G_BuildTiccmd(ticcmd_t *cmd, INT32 realtics)
 		side = MAXPLMOVE;
 	else if (side < -MAXPLMOVE)
 		side = -MAXPLMOVE;
+
+#ifdef DC_AUTOWALK_MAP01
+	forward = forwardmove[1];
+	{
+		// Autowalk can get stuck against walls/obstacles with no human input
+		// to correct course, so force a periodic jump to help it break free.
+		static UINT32 autowalk_tic = 0;
+		autowalk_tic++;
+		if ((autowalk_tic % (30*TICRATE)) < 5)
+			cmd->buttons = (UINT16)(cmd->buttons | BT_JUMP);
+	}
+#endif
+
+#ifdef DC_AUTOSTART_POS
+	{
+		// Profile/debug builds only: jump to a fixed spot for repros.
+		static boolean teleported = false;
+		static const INT32 pos[4] = {DC_AUTOSTART_POS};
+		if (!teleported && gamestate == GS_LEVEL && leveltime > 2*TICRATE
+			&& players[consoleplayer].mo)
+		{
+			P_MapStart();
+			P_TeleportMove(players[consoleplayer].mo, pos[0], pos[1], pos[2]);
+			P_MapEnd();
+			localangle = players[consoleplayer].mo->angle = (angle_t)pos[3];
+			P_ResetCamera(&players[consoleplayer], &camera);
+			teleported = true;
+		}
+		if (teleported)
+		{
+			forward = 0;
+			// Keep the repro spot on screen: no damage from nearby hazards.
+			players[consoleplayer].powers[pw_flashing] = 3*TICRATE;
+		}
+	}
+#endif
 
 	//Silly hack to make 2d mode *somewhat* playable with no chasecam.
 	if ((twodlevel || (players[consoleplayer].mo && players[consoleplayer].mo->flags2 & MF2_TWOD)) && !cv_chasecam.value)
@@ -1955,7 +1987,10 @@ void G_PlayerReborn(INT32 player)
 		if (!(mapmusic & 2048)) // TODO: Might not need this here
 			mapmusic = mapheaderinfo[gamemap-1].musicslot;
 
-		S_ChangeMusic(mapmusic & 2047, true);
+		// Players spawned during level setup leave the music to the
+		// deferred start once the level is on screen.
+		if (!S_LevelMusicPending())
+			S_ChangeMusic(mapmusic & 2047, true);
 	}
 
 	if (gametype == GT_COOP)
@@ -3399,4 +3434,3 @@ INT32 G_TicsToMilliseconds(tic_t tics)
 {
 	return (INT32)((tics%TICRATE) * (1000.00f/TICRATE));
 }
-

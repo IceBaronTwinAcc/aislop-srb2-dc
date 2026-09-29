@@ -80,20 +80,22 @@ void *I_GetSfx(sfxinfo_t *sfx)
 	if (sfx->sfx_handle != SFXHND_INVALID)
 		return (void *)sfx; // unique non-NULL token for SRB2's cache logic
 
+	if (sfx->adpcm_missing)
+		return NULL;
+
 	// Resolve and load.
-	char path[sizeof(sfx->adpcm_path)];
+	char path[64];
 	dc_build_sfx_path(path, sizeof(path), sfx->name);
 
 	sfxhnd_t h = snd_sfx_load(path);
 	if (h == SFXHND_INVALID)
+	{
+		sfx->adpcm_missing = true;
 		return NULL;
+	}
 
 	sfx->sfx_handle = h;
 	sfx->adpcm = true;
-
-	// Cache resolved path for debugging.
-	strncpy(sfx->adpcm_path, path, sizeof(sfx->adpcm_path) - 1);
-	sfx->adpcm_path[sizeof(sfx->adpcm_path) - 1] = '\0';
 
 	// We don't use CPU-side sample data; keep length 0.
 	sfx->length = 0;
@@ -118,7 +120,7 @@ void I_FreeSfx(sfxinfo_t *sfx)
 	}
 
 	sfx->adpcm = false;
-	sfx->adpcm_path[0] = '\0';
+	sfx->adpcm_missing = false;
 
 	// Clear the cache token used by SRB2 to decide if it's loaded.
 	sfx->data = NULL;
@@ -141,7 +143,7 @@ void I_StartupSound(void)
 	// Ensure Dreamcast runtime state is initialised (handles must start INVALID).
 	S_ResetAdpcmState();
 
-	if (M_CheckParm("-nosound"))
+	if (nosound || M_CheckParm("-nosound"))
 	{
 		nosound = true;
 		sound_started = 0;

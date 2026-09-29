@@ -32,6 +32,7 @@
 #include "lzf.h"
 #endif
 
+#include <ctype.h>
 #include "doomdef.h"
 #include "doomtype.h"
 #include "w_wad.h"
@@ -104,6 +105,22 @@ typedef struct
 //                                                                    GLOBALS
 //===========================================================================
 UINT16 numwadfiles; // number of active wadfiles
+
+#define LUMPNAMECACHE_SIZE 256
+
+typedef struct
+{
+	char name[8];
+	lumpnum_t lumpnum;
+	boolean valid;
+} lumpnamecache_t;
+
+static lumpnamecache_t lumpnamecache[LUMPNAMECACHE_SIZE];
+
+static void W_ClearLumpNameCache(void)
+{
+	memset(lumpnamecache, 0, sizeof (lumpnamecache));
+}
 wadfile_t *wadfiles[MAX_WADFILES]; // 0 to numwadfiles-1 are valid
 
 // W_Shutdown
@@ -413,6 +430,7 @@ UINT16 W_LoadWadFile(const char *filename)
 	W_LoadDehackedLumps(numwadfiles);
 
 	numwadfiles++;
+	W_ClearLumpNameCache();
 	return wadfile->numlumps;
 }
 
@@ -433,6 +451,7 @@ void W_UnloadWadFile(UINT16 num)
 	wadfiles[num] = NULL;
 	lumpcache = delwad->lumpcache;
 	numwadfiles--;
+	W_ClearLumpNameCache();
 #ifdef HWRENDER
 	if (rendermode != render_soft && rendermode != render_none)
 		HWR_FreeTextureCache();
@@ -467,6 +486,7 @@ INT32 W_InitMultipleFiles(char **filenames)
 
 	// open all the files, load headers, and count lumps
 	numwadfiles = 0;
+	W_ClearLumpNameCache();
 
 	// will be realloced as lumps are added
 	for (; *filenames; filenames++)
@@ -554,7 +574,38 @@ UINT16 W_CheckNumForNamePwad(const char *name, UINT16 wad, UINT16 startlump)
 // W_CheckNumForName
 // Returns LUMPERROR if name not found.
 //
+// Name lookups scan every lump of every WAD, and menus/HUD code looks up
+// the same patches by name many times per frame, so recent results are
+// cached. Adding a WAD changes numwadfiles and invalidates the cache.
+
+
+static lumpnum_t W_CheckNumForNameUncached(const char *name);
+
 lumpnum_t W_CheckNumForName(const char *name)
+{
+	char uname[8];
+	UINT32 hash = 2166136261u;
+	lumpnamecache_t *entry;
+	size_t i;
+
+	for (i = 0; i < 8 && name[i]; i++)
+		uname[i] = (char)toupper((UINT8)name[i]);
+	for (; i < 8; i++)
+		uname[i] = 0;
+	for (i = 0; i < 8; i++)
+		hash = (hash ^ (UINT8)uname[i]) * 16777619u;
+
+	entry = &lumpnamecache[hash & (LUMPNAMECACHE_SIZE - 1)];
+	if (entry->valid && memcmp(entry->name, uname, 8) == 0)
+		return entry->lumpnum;
+
+	memcpy(entry->name, uname, 8);
+	entry->lumpnum = W_CheckNumForNameUncached(name);
+	entry->valid = true;
+	return entry->lumpnum;
+}
+
+static lumpnum_t W_CheckNumForNameUncached(const char *name)
 {
 	INT32 i;
 	lumpnum_t check = INT16_MAX;
@@ -866,6 +917,15 @@ static inline void *W_CachePatchNumPwad(UINT16 wad, UINT16 lump, INT32 tag)
 			tag = PU_HWRCACHE;
 		Z_ChangeTag(grPatch->mipmap.grInfo.data, tag);
 	}
+#ifdef DC_PVR
+	// The patch header fields are already filled in (mipmap.width is set on
+	// the first HWR_MakePatch). PU_CACHE callers only need that header, or
+	// they call HWR_GetPatch() next, which rebuilds pixel data only if the
+	// texture isn't in VRAM. Decoding here as well re-read and re-converted
+	// every visible sprite from CD whenever the host-RAM copy was purged.
+	else if (tag == PU_CACHE && grPatch->mipmap.width)
+		;
+#endif
 	else
 	{
 		// first time init grPatch fields

@@ -1,0 +1,6 @@
+*.BIN
+*.elf
+*.elf.*
+*.cdi
+*.log
+/bin/

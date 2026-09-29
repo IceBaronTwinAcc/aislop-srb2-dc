@@ -55,6 +55,12 @@ struct GLMipmap_s
 
 	// opengl
 	struct GLMipmap_s *nextmipmap; // opengl : liste of all texture in opengl driver
+#ifdef _arch_dreamcast
+	UINT32 pvr_last_used;
+	UINT32 pvr_format;     // PVR_TXRFMT_* bits to use for this texture's poly header
+	UINT8  pvr_bpp;        // bytes per pixel actually stored in VRAM (1 or 2)
+	UINT8  pvr_mipmapped;  // uploaded with a mipmap chain
+#endif
 };
 typedef struct GLMipmap_s GLMipmap_t;
 

@@ -777,6 +777,22 @@ static void readlevelheader(MYFILE *f, INT32 num)
 	} while (!myfeof(f)); // finish when the line is empty
 }
 
+#ifdef DC_GLDC
+static void DEH_EnsureCutsceneScenes(INT32 num, INT32 count)
+{
+	const INT32 oldcount = cutscenes[num].maxscenes;
+
+	if (count <= oldcount)
+		return;
+
+	cutscenes[num].scene = Z_Realloc(cutscenes[num].scene,
+		(size_t)count * sizeof (*cutscenes[num].scene), PU_STATIC, NULL);
+	memset(cutscenes[num].scene + oldcount, 0,
+		(size_t)(count - oldcount) * sizeof (*cutscenes[num].scene));
+	cutscenes[num].maxscenes = count;
+}
+#endif
+
 static void readcutscenescene(MYFILE *f, INT32 num, INT32 scenenum)
 {
 	XBOXSTATIC char s[MAXLINELEN] = "";
@@ -785,6 +801,9 @@ static void readcutscenescene(MYFILE *f, INT32 num, INT32 scenenum)
 	INT32 i;
 	UINT16 usi;
 
+#ifdef DC_GLDC
+	DEH_EnsureCutsceneScenes(num, scenenum + 1);
+#endif
 	DEH_WriteUndoline("SCENETEXT", cutscenes[num].scene[scenenum].text, UNDO_ENDTEXT);
 
 	do

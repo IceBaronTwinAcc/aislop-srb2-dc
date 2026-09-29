@@ -191,7 +191,20 @@ FUNCMATH FUNCINLINE static ATTRINLINE fixed_t DMulScale16(fixed_t a, fixed_t b, 
 	}
 
 	#define __USE_C_FIXEDDIV__ // no 64b asm div in MIPS land
-#elif defined (__GNUC__) && defined (__sh__) && 0 // DC: SH4 CPU
+#elif defined (__GNUC__) && defined (__sh__) // DC: SH4 CPU
+	FUNCMATH FUNCINLINE static ATTRINLINE fixed_t FixedMul(fixed_t a, fixed_t b)
+	{
+		// Bit-exact with the C fallback in m_fixed.c (symmetric rounding,
+		// saturation), but uses dmuls.l plus a shift instead of a 64-bit divide.
+		INT64 prod = (INT64)a * (INT64)b;
+
+		prod = (prod + (FRACUNIT/2) - (prod < 0)) >> FRACBITS;
+		if (prod > INT32_MAX) return INT32_MAX;
+		if (prod < INT32_MIN) return INT32_MIN;
+		return (fixed_t)prod;
+	}
+
+	#define __USE_C_FIXEDDIV__
 #elif defined (__GNUC__) && defined (__m68k__) && 0 // DEAD: Motorola 6800 CPU
 #elif defined (_MSC_VER) && defined(USEASM) && FRACBITS == 16
 	// Microsoft Visual C++ (no asm inline)

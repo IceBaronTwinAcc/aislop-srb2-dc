@@ -2535,6 +2535,9 @@ static boolean P_CameraCheckHeat(camera_t *thiscam)
 	// see if we are in water
 	sector = thiscam->subsector->sector;
 
+	if (!CheckForHeatLines)
+		return false;
+
 	if (P_FindSpecialLineFromTag(13, sector->tag, -1) != -1)
 		return true;
 

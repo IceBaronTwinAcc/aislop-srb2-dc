@@ -487,6 +487,21 @@ void D_QuitNetGame(void);
 //? how many ticks to run?
 void TryRunTics(tic_t realtic);
 
+#ifdef DC_RUNTIME_PROFILE
+typedef struct
+{
+	UINT32 tic_count;
+	UINT32 net_us;
+	UINT32 packet_us;
+	UINT32 game_us;
+	UINT32 game_max_us;
+	UINT32 extra_us;
+	UINT32 consistency_us;
+} dc_tic_profile_t;
+
+void D_ReadTicProfile(dc_tic_profile_t *profile);
+#endif
+
 // extra data for lmps
 boolean AddLmpExtradata(UINT8 **demo_p, INT32 playernum);
 void ReadLmpExtraData(UINT8 **demo_pointer, INT32 playernum);

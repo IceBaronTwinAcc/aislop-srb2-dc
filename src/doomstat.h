@@ -142,7 +142,12 @@ typedef struct
 
 typedef struct
 {
+#ifdef DC_GLDC
+	scene_t *scene;
+	INT32 maxscenes;
+#else
 	scene_t scene[128]; // 128 scenes per cutscene.
+#endif
 	INT32 numscenes; // Number of scenes in this cutscene
 } cutscene_t;
 
@@ -292,6 +297,7 @@ extern boolean CheckForQuicksand;
 extern boolean CheckForMarioBlocks;
 extern boolean CheckForFloatBob;
 extern boolean CheckForReverseGravity;
+extern boolean CheckForHeatLines; ///< Any linedef with special 13 (heat) exists
 
 // Powerup durations
 extern tic_t invulntics;

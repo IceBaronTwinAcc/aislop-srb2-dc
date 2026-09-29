@@ -95,9 +95,13 @@ void HWR_FreePolyPool(void);
 void HWR_InitTextureCache(void);
 void HWR_FreeTextureCache(void);
 void HWR_FreeExtraSubsectors(void);
+#ifdef DC_PVR
+void HWR_EvictExcessPatchCache(void);
+#endif
 
 void HWR_GetFlat(lumpnum_t flatlumpnum);
 GLTexture_t *HWR_GetTexture(INT32 tex);
+UINT32 HWR_GetTextureFlags(INT32 tex);
 void HWR_GetPatch(GLPatch_t *gpatch);
 void HWR_GetMappedPatch(GLPatch_t *gpatch, const UINT8 *colormap);
 GLPatch_t *HWR_GetPic(lumpnum_t lumpnum);

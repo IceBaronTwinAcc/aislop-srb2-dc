@@ -25,8 +25,21 @@
 #include "st_stuff.h"
 #include "p_polyobj.h"
 #include "m_random.h"
+#ifdef DC_RUNTIME_PROFILE
+#include <arch/timer.h>
+#endif
 
 tic_t leveltime;
+
+#ifdef DC_RUNTIME_PROFILE
+static dc_game_profile_t dc_game_profile;
+
+void P_ReadGameProfile(dc_game_profile_t *profile)
+{
+	*profile = dc_game_profile;
+	memset(&dc_game_profile, 0, sizeof dc_game_profile);
+}
+#endif
 
 //
 // THINKERS
@@ -419,6 +432,9 @@ void P_DoTeamscrambling(void)
 void P_Ticker(void)
 {
 	INT32 i;
+#ifdef DC_RUNTIME_PROFILE
+	UINT64 phase_start;
+#endif
 
 	//Increment jointime even if paused.
 	for (i = 0; i < MAXPLAYERS; i++)
@@ -436,9 +452,16 @@ void P_Ticker(void)
 
 	P_MapStart();
 
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
 	for (i = 0; i < MAXPLAYERS; i++)
 		if (playeringame[i] && players[i].mo)
 			P_PlayerThink(&players[i]);
+#ifdef DC_RUNTIME_PROFILE
+	dc_game_profile.player_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+#endif
 
 	// Keep track of how long they've been playing!
 	totalplaytime++;
@@ -528,18 +551,41 @@ void P_Ticker(void)
 	if (runemeraldmanager)
 		P_EmeraldManager(); // Power stone mode
 
+#ifdef DC_RUNTIME_PROFILE
+	phase_start = timer_us_gettime64();
+#endif
 	P_RunThinkers();
+#ifdef DC_RUNTIME_PROFILE
+	dc_game_profile.thinker_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
+#endif
 
 	// Run any "after all the other thinkers" stuff
 	for (i = 0; i < MAXPLAYERS; i++)
 		if (playeringame[i] && players[i].mo)
 			P_PlayerAfterThink(&players[i]);
+#ifdef DC_RUNTIME_PROFILE
+	dc_game_profile.after_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
+#endif
 
 	// Run shield positioning
 	P_RunShields();
+#ifdef DC_RUNTIME_PROFILE
+	dc_game_profile.shields_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+	phase_start = timer_us_gettime64();
+#endif
 
 	P_UpdateSpecials();
 	P_RespawnSpecials();
+#ifdef DC_RUNTIME_PROFILE
+	dc_game_profile.specials_us +=
+		(UINT32)(timer_us_gettime64() - phase_start);
+	dc_game_profile.tic_count++;
+#endif
 
 	if (cv_objectplace.value)
 	{

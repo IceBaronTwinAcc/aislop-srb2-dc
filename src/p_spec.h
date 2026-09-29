@@ -31,6 +31,7 @@
 
 // at game start
 void P_InitPicAnims(void);
+void P_MarkAnimatedTextures(char *present);
 
 // at map load (sectors)
 void P_SetupLevelFlatAnims(void);

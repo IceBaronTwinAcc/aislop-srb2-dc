@@ -28,6 +28,10 @@
 
 #include "SDL_opengl.h" //Alam_GBC: Simple, yes?
 
+#ifndef GL_VIEWPORT
+#define GL_VIEWPORT 0x0BA2
+#endif
+
 #ifdef _MSC_VER
 #pragma warning(default : 4214 4244)
 #endif
