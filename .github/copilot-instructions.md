@@ -1,5 +1,10 @@
 # Copilot instructions for SRB2DC 2.0.7
 
+## Keeping these instructions current
+
+- When a code, build, or test change adds or changes a feature, build flag, workflow, artifact path, or behavior documented here—or otherwise changes guidance relevant to Dreamcast development—update this file in the same change. Do not wait for the user to request a documentation update.
+- Keep the edits focused on the affected guidance, verify commands and flag behavior against the repository, and remove or correct stale instructions rather than accumulating contradictory notes.
+
 ## Build and validation
 
 - Prefer `scripts/dc-build-test.sh` over re-deriving these commands by hand. It performs the exact clean+build+CDI-staging+smoke-test sequence below and always writes to the same fixed artifact paths. Pass build-variant `VAR=value` pairs as arguments, for example `scripts/dc-build-test.sh DC_RUNTIME_PROFILE=1 DC_PROFILE_SILENT=1`. See the script's header comment for the full option list (`SKIP_BUILD`, `SKIP_TEST`, `TEST_SECONDS`, `FLYCAST`, `MKDCDISC`). Recommended default is a 20-second smoke test (`TEST_SECONDS=20`, the script's default) — long enough to reach the main game loop and catch startup crashes, short enough for a quick iteration loop; raise it only when a specific scenario needs more time in-level. Only fall back to the manual steps below if the script doesn't fit (e.g. a narrow single-object compile check).
@@ -11,6 +16,15 @@
 - The native PVR renderer is the default. To build the vanilla OpenGL renderer through GLdc, add `DC_GLDC=1` to both the build and matching clean command.
 - To build the software renderer, add `NOHW=1` to both commands, for example `make -C src DC=1 NOHW=1 DEBUGMODE=1 DEBUG=1`.
 - Add `DC_RUNTIME_PROFILE=1` to a diagnostic build to print 120-frame averages for main-loop, tic, renderer, music-poll, and GD-ROM refill phases. Add `DC_PROFILE_SILENT=1` with it to disable audio for CPU/visual profiling. Do not use profiled builds for final frame-rate comparisons because the detailed timer calls are invasive.
+- Build arguments are Make variables forwarded to both `make` and `make clean` when changing variants:
+  - `DC=1` selects the Dreamcast/KallistiOS target.
+  - `DEBUGMODE=1` selects the Debug output directories (`bin/DC/Debug` and `objs/DC/SDL/Debug`) and enables debug settings/symbols. With `DC=1`, it keeps debug symbols and `_DEBUG` while using `-O2` and omitting desktop-only `PARANOIA`/`RANGECHECK` checks. The standard commands also pass `DEBUG=1`, but the current Makefiles do not use that variable; `DEBUGMODE=1` is what selects the Debug build.
+  - `DC_GLDC=1` selects the GLdc OpenGL renderer instead of the default native PVR renderer. `NOHW=1` disables hardware rendering and builds the software renderer instead; do not combine these renderer choices.
+  - `DC_RUNTIME_PROFILE=1` enables serial runtime profiling. `DC_PROFILE_SILENT=1` disables audio and is intended to be paired with profiling when measuring CPU or visual performance.
+  - `DC_AUTOSTART_MAP01=1` starts a new game automatically at boot; `DC_AUTOSTART_MAPNAME=MAP02` changes the destination map (defaults to `MAP01`). `DC_AUTOWALK_MAP01=1` overrides player movement with forward auto-walk and periodic jumps for unattended profiling; it is not needed for a playable free-roam build.
+  - `DC_AUTOSTART_POS=x,y,z,angle` enables a profiling/debug teleport to the specified map coordinates and angle after startup. Omit it for normal play.
+- Other platform feature switches may remove functionality: `NOASM=1` omits x86-specific assembly, `NOHS=1` disables hardware-accelerated sound, `NONET=1` disables networking, and `NOMIXER=1` selects the basic sound path. Dreamcast's `Makefile.cfg` also sets `NOIPX=1` (omit legacy IPX networking), `NOPNG=1` (omit PNG support), and `NOMD5=1` (omit MD5 hashing). These are set automatically for Dreamcast; only override platform switches when a task specifically requires a different feature set.
+- `scripts/dc-build-test.sh` also accepts helper options, which are not compiler/build flags: `SKIP_BUILD=1` reuses the existing ELF, `SKIP_TEST=1` skips Flycast, and `TEST_SECONDS=N` changes the smoke-test duration. `FLYCAST=path` and `MKDCDISC=path` select the emulator and CDI builder executables. These are environment variables, not `VAR=value` build arguments.
 - Do not copy build outputs, symbols, assets, screenshots, logs, or disc images to `/tmp`, session storage, or any staging directory. Keep every generated test artifact under `./bin/DC/Debug`.
 - Dreamcast Debug builds intentionally replace the common `-O0`, `PARANOIA`, and `RANGECHECK` options with `-O2` while retaining `_DEBUG` and full symbols. The desktop-oriented checks make SH4 renderer and gameplay performance unrepresentative.
 - Debug outputs include `SRB2.elf`, `SRB2.elf.debug`, `SRB2.BIN`, and `1ST_READ.BIN`. Build release artifacts only when the user explicitly requests a release build.
@@ -52,6 +66,7 @@
   ```
 
 - `bin/DC/Debug/SRB2-debug.cdi` and `bin/DC/Debug/SRB2.elf.debug` must come from the same clean build; otherwise source breakpoints and backtraces may not match.
+- Always write test disc images to `bin/DC/Debug/SRB2-debug.cdi`, replacing the existing file for each test. Do not create timestamped, scenario-specific, or additional CDI files.
 - Run an unattended smoke test with the GDB server, serial console, and fast-forward enabled. Always pass `-headless` for this so it doesn't open a visible window:
 
   ```sh
@@ -80,7 +95,7 @@
 
   `--headless` creates a hidden SDL OpenGL window; it is not a displayless EGL renderer. `--screenshot-frame` is a host-rendered frame number, saves the default OpenGL backbuffer immediately before swap, and exits Flycast successfully after writing the PNG. Always verify that the PNG exists and inspect it rather than treating exit status alone as a rendering pass.
 - Always write Flycast captures to `bin/DC/Debug/frame.png`, overwriting that file for each test. Do not create timestamped, scenario-specific, or additional screenshot files.
-- Always write build and Flycast output to `bin/DC/Debug/test.log`, overwriting that file for each test. Do not create timestamped, scenario-specific, or additional log files.
+- Always write build and Flycast output to `bin/DC/Debug/test.log`, overwriting that file for each test. Do not append output or create timestamped, scenario-specific, or additional log files.
 - Flycast framebuffer capture must read framebuffer `0` with `GL_BACK`. Its internal off-screen FBOs are not the final presented image and produce misleading black captures. The capture path was validated against retail Sonic Adventure before being used for SRB2.
 - Fast-forward is appropriate for startup and deterministic screenshot checks, but disable `config:Debug.FastForward` for real-time performance observations. Flycast timing is useful for regression comparison, not a substitute for profiling or testing on Dreamcast hardware.
 - The native PVR backend has opt-in serial profiling when guest arguments can be supplied (for example with `dc-tool`):
