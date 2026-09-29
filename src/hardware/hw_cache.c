@@ -610,9 +610,16 @@ void HWR_EvictExcessPatchCache(void)
 }
 #endif
 
+#ifdef DC_PVR
+static void HWR_ClearLevelSpriteLumpCache(void);
+#endif
+
 void HWR_FreeTextureCache(void)
 {
 	INT32 i,j;
+#ifdef DC_PVR
+	HWR_ClearLevelSpriteLumpCache();
+#endif
 	// free references to the textures
 	HWD.pfnClearMipMapCache();
 
@@ -676,48 +683,179 @@ void HWR_PrepLevelCache(size_t pnumtextures)
 // Sprite precaching stops once texture VRAM gets close to the driver's
 // eviction threshold: all of this runs inside a single "frame" (the loading
 // screen), and anything uploaded past that point would just be evicted
-// again by the first frames of play. Skipped sprites fall back to their
-// original lazy-load behaviour (from RAM where HWR_PRECACHE_RAM_BUDGET allows).
+// again by the first frames of play. Source lumps for level sprites are
+// retained in RAM when possible, pinned for the level if the full set fits.
 // --------------------------------------------------------------------------
 #ifdef DC_PVR
 // The driver knows how much VRAM the current video mode leaves (only ~3.6MB
 // at 640x480) and how much its eviction keeps free.
 #define HWR_PrecacheFull() (PVR_TexturePrecacheRoom() == 0)
+#define HWR_LEVEL_SPRITE_HEAP_RESERVE HWR_MIN_FREE_HEAP_BYTES
+#define HWR_LEVEL_SPRITE_BLOCK_OVERHEAD 128
 #else
 #define HWR_PRECACHE_SPRITE_VRAM_BUDGET (4 * 1024 * 1024)
 #define HWR_PrecacheFull() (HWD.pfnGetTextureUsed() >= HWR_PRECACHE_SPRITE_VRAM_BUDGET)
 #endif
 
-#ifdef _arch_dreamcast
-// Once VRAM is full, the raw lumps of the remaining sprite frames are still
-// read into RAM (purgeable PU_CACHE), so a later first use only converts and
-// uploads them instead of seeking the GD-ROM, which competes with the music
-// stream and can take 150ms+ mid-level.
+#if defined(_arch_dreamcast) && !defined(DC_PVR)
 #define HWR_PRECACHE_RAM_BUDGET (256 * 1024)
-#else
-#define HWR_PRECACHE_RAM_BUDGET 0
 #endif
+
 static size_t hwr_precache_ram;
+#ifdef DC_PVR
+static UINT8 *hwr_level_sprite_lumps[MAX_WADFILES];
+static boolean hwr_pin_level_sprite_lumps;
+#endif
+
+#ifdef DC_PVR
+static void HWR_ClearLevelSpriteLumpCache(void)
+{
+	UINT16 i;
+
+	for (i = 0; i < MAX_WADFILES; i++)
+	{
+		free(hwr_level_sprite_lumps[i]);
+		hwr_level_sprite_lumps[i] = NULL;
+	}
+	hwr_pin_level_sprite_lumps = false;
+	hwr_precache_ram = 0;
+}
+
+static boolean HWR_IsLevelSpriteLump(lumpnum_t lumpnum)
+{
+	UINT16 wad = WADFILENUM(lumpnum);
+	UINT16 lump = LUMPNUM(lumpnum);
+
+	return wad < numwadfiles && hwr_level_sprite_lumps[wad]
+		&& lump < wadfiles[wad]->numlumps && hwr_level_sprite_lumps[wad][lump];
+}
+
+void HWR_KeepPatchSource(lumpnum_t lumpnum, patch_t *patch)
+{
+	if (HWR_IsLevelSpriteLump(lumpnum))
+		Z_ChangeTag(patch, hwr_pin_level_sprite_lumps ? PU_LEVEL : PU_CACHE);
+	else
+		Z_Free(patch);
+}
+
+static size_t HWR_GetFreeHeapBytes(void)
+{
+	if (HWR_HasExpandedRAM())
+		return I_GetFreeMem(NULL);
+	else
+	{
+		struct mallinfo mi = mallinfo();
+		return (size_t)mi.fordblks;
+	}
+}
+
+static boolean HWR_BuildLevelSpriteLumpCache(const UINT64 *spritepresent)
+{
+	size_t i, j, k, source_bytes = 0, lump_count = 0, free_heap;
+	UINT16 wad;
+
+	HWR_ClearLevelSpriteLumpCache();
+	for (wad = 0; wad < numwadfiles; wad++)
+	{
+		hwr_level_sprite_lumps[wad] = calloc(wadfiles[wad]->numlumps, 1);
+		if (!hwr_level_sprite_lumps[wad])
+		{
+			HWR_ClearLevelSpriteLumpCache();
+			return false;
+		}
+	}
+
+	for (i = 0; i < numsprites; i++)
+	{
+		if (!spritepresent[i])
+			continue;
+
+		for (j = 0; j < sprites[i].numframes && j < 64; j++)
+		{
+			spriteframe_t *sf;
+
+			if (!(spritepresent[i] & ((UINT64)1 << j)))
+				continue;
+			sf = &sprites[i].spriteframes[j];
+			for (k = 0; k < 8; k++)
+			{
+				lumpnum_t lumpnum = sf->lumppat[k];
+				UINT16 lumpwad = WADFILENUM(lumpnum);
+				UINT16 lump = LUMPNUM(lumpnum);
+				size_t len;
+
+				if (lumpwad >= numwadfiles || lump >= wadfiles[lumpwad]->numlumps
+					|| hwr_level_sprite_lumps[lumpwad][lump])
+					continue;
+				hwr_level_sprite_lumps[lumpwad][lump] = 1;
+				len = W_LumpLength(lumpnum);
+				if (source_bytes > SIZE_MAX - len
+					|| lump_count == SIZE_MAX)
+				{
+					HWR_ClearLevelSpriteLumpCache();
+					return false;
+				}
+				source_bytes += len;
+				lump_count++;
+			}
+		}
+	}
+
+	hwr_precache_ram = source_bytes;
+	if (lump_count > (SIZE_MAX - source_bytes) / HWR_LEVEL_SPRITE_BLOCK_OVERHEAD)
+		return true;
+	source_bytes += lump_count * HWR_LEVEL_SPRITE_BLOCK_OVERHEAD;
+	free_heap = HWR_GetFreeHeapBytes();
+	hwr_pin_level_sprite_lumps = free_heap >= HWR_LEVEL_SPRITE_HEAP_RESERVE
+		&& source_bytes <= free_heap - HWR_LEVEL_SPRITE_HEAP_RESERVE;
+
+	return true;
+}
+
+static void HWR_PrecacheLevelSpriteSources(void)
+{
+	UINT16 wad;
+	UINT32 lump;
+
+	for (wad = 0; wad < numwadfiles; wad++)
+		for (lump = 0; lump < wadfiles[wad]->numlumps; lump++)
+			if (hwr_level_sprite_lumps[wad][lump])
+				W_CacheLumpNum(((lumpnum_t)wad << 16) | lump,
+					hwr_pin_level_sprite_lumps ? PU_LEVEL : PU_CACHE);
+}
+#endif
 
 static void HWR_PrecacheSpritePatch(lumpnum_t lumpnum, const UINT8 *colormap)
 {
 	GLPatch_t *grpatch;
-	size_t len;
 
 	if (!HWR_PrecacheFull())
 	{
 		HWR_GetMappedPatch(W_CachePatchNum(lumpnum, PU_CACHE), colormap);
+#ifdef DC_PVR
+		if (!hwr_pin_level_sprite_lumps)
+			W_CacheLumpNum(lumpnum, PU_CACHE);
+#endif
 		return;
 	}
 
+#ifdef DC_PVR
+	if (!hwr_pin_level_sprite_lumps)
+		W_CacheLumpNum(lumpnum, PU_CACHE);
+#endif
 	grpatch = &(wadfiles[WADFILENUM(lumpnum)]->hwrcache[LUMPNUM(lumpnum)]);
 	if (grpatch->mipmap.downloaded || grpatch->mipmap.grInfo.data)
 		return;
-	len = W_LumpLength(lumpnum);
-	if (hwr_precache_ram + len > HWR_PRECACHE_RAM_BUDGET)
-		return;
-	hwr_precache_ram += len;
-	W_CacheLumpNum(lumpnum, PU_CACHE);
+#if defined(_arch_dreamcast) && !defined(DC_PVR)
+	{
+		size_t len = W_LumpLength(lumpnum);
+
+		if (hwr_precache_ram + len > HWR_PRECACHE_RAM_BUDGET)
+			return;
+		hwr_precache_ram += len;
+		W_CacheLumpNum(lumpnum, PU_CACHE);
+	}
+#endif
 }
 
 // Mark the sprite frames of the state chain from st, up to a loop, a frozen
@@ -884,6 +1022,19 @@ void HWR_PrecacheLevelTextures(void)
 			HWR_MarkPrecacheType(spritepresent, typedone, MT_CHICKEN);
 			HWR_MarkPrecacheType(spritepresent, typedone, MT_COW);
 		}
+
+#ifdef DC_PVR
+		if (HWR_BuildLevelSpriteLumpCache(spritepresent))
+		{
+			if (hwr_pin_level_sprite_lumps)
+				HWR_PrecacheLevelSpriteSources();
+#ifdef DC_RUNTIME_PROFILE
+			I_OutputMsg("DC SPRITE RAM: %luKB%s\n",
+				(unsigned long)(hwr_precache_ram >> 10),
+				hwr_pin_level_sprite_lumps ? " pinned" : " purgeable");
+#endif
+		}
+#endif
 
 		// Level objects first: they're small, and each one missed costs a
 		// disc seek (100-400ms on a GD-ROM) the first time it comes into view.
@@ -1134,7 +1285,7 @@ static void HWR_LoadMappedPatch(GLMipmap_t *grmip, GLPatch_t *gpatch)
 #endif
 		HWR_MakePatch(patch, gpatch, grmip);
 
-		Z_Free(patch);
+		HWR_KeepPatchSource(gpatch->patchlump, patch);
 	}
 
 	HWD.pfnSetTexture(grmip);
@@ -1174,7 +1325,7 @@ void HWR_GetPatch(GLPatch_t *gpatch)
 
 		// this is inefficient.. but the hardware patch in heap is purgeable so it should
 		// not fragment memory, and besides the REAL cache here is the hardware memory
-		Z_Free(ptr);
+		HWR_KeepPatchSource(gpatch->patchlump, ptr);
 	}
 
 	HWD.pfnSetTexture(&gpatch->mipmap);

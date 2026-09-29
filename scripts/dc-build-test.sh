@@ -26,6 +26,7 @@
 #       DC_AUTOSTART_MAP01=1 DC_AUTOSTART_MAPNAME=MAP02 DC_PROFILE_SILENT=1
 #
 # Environment overrides:
+#   JOBS             Parallel build jobs (default: all available CPU cores).
 #   FLYCAST          Path to the GDB-enabled Flycast binary.
 #   MKDCDISC         Path to the mkdcdisc CDI builder.
 #   TEST_SECONDS     Duration of the headless smoke test, in seconds
@@ -56,6 +57,7 @@ MKDCDISC="${MKDCDISC:-/home/ice/mkdcdisc/builddir/mkdcdisc}"
 TEST_SECONDS="${TEST_SECONDS:-20}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 SKIP_TEST="${SKIP_TEST:-0}"
+JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 
 MAKE_ARGS="DC=1 DEBUGMODE=1 DEBUG=1 $*"
 
@@ -68,9 +70,9 @@ if [ "$SKIP_BUILD" != "1" ]; then
 	# shellcheck disable=SC2086
 	make -C src $MAKE_ARGS clean
 
-	echo "==> make -C src $MAKE_ARGS"
+	echo "==> make -j$JOBS -C src $MAKE_ARGS"
 	# shellcheck disable=SC2086
-	make -C src $MAKE_ARGS
+	make -j"$JOBS" -C src $MAKE_ARGS
 else
 	echo "==> SKIP_BUILD=1: reusing existing bin/DC/Debug/SRB2.elf"
 fi

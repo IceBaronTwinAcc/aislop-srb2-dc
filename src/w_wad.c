@@ -934,7 +934,11 @@ static inline void *W_CachePatchNumPwad(UINT16 wad, UINT16 lump, INT32 tag)
 		// do it now
 		patch_t *ptr = W_CacheLumpNum(grPatch->patchlump, PU_STATIC);
 		HWR_MakePatch(ptr, grPatch, &grPatch->mipmap);
+#ifdef DC_PVR
+		HWR_KeepPatchSource(grPatch->patchlump, ptr);
+#else
 		Z_Free(ptr);
+#endif
 	}
 
 	// return GLPatch_t, which can be casted to (patch_t) with valid patch header info

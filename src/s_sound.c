@@ -796,6 +796,40 @@ void S_Init(INT32 sfxVolume, INT32 digMusicVolume, INT32 midiMusicVolume)
 		S_sfx[i].lumpnum = LUMPERROR;
 	}
 
+#ifdef _arch_dreamcast
+	{
+		static const sfxenum_t core_sfx[] =
+		{
+			// Player movement and common player feedback.
+			sfx_jump, sfx_wdjump, sfx_spin, sfx_spndsh, sfx_thok, sfx_spring,
+			sfx_itemup, sfx_lose, sfx_pop, sfx_shield, sfx_tink, sfx_spkdth,
+			sfx_drown,
+			// Common enemy combat sounds.
+			sfx_ghit, sfx_dmpain, sfx_cybdth, sfx_nbmper,
+			// Common level objects and water effects.
+			sfx_bubbl1, sfx_bubbl2, sfx_bubbl3, sfx_bubbl4, sfx_bubbl5,
+			sfx_splash, sfx_splish, sfx_pstart, sfx_pstop, sfx_turhit,
+			sfx_alarm
+		};
+		size_t j;
+
+		if (sound_started && !nosound)
+			for (j = 0; j < sizeof (core_sfx) / sizeof (*core_sfx); j++)
+			{
+				sfxinfo_t *sfx = &S_sfx[core_sfx[j]];
+
+				sfx->preload = true;
+				if (!sfx->data)
+				{
+					sfx->data = I_GetSfx(sfx);
+					if (!sfx->data)
+						CONS_Printf("WARNING: Could not preload sound %.6s\n",
+							sfx->name);
+				}
+			}
+	}
+#endif
+
 	// precache sounds if requested by cmdline, or precachesound var true
 	if (!nosound && (M_CheckParm("-precachesound") || precachesound.value))
 	{
@@ -1568,7 +1602,13 @@ void S_ClearSfx(void)
 #ifndef DJGPPDOS
 	size_t i;
 	for (i = 1; i < NUMSFX; i++)
+	{
+#ifdef _arch_dreamcast
+		if (S_sfx[i].preload)
+			continue;
+#endif
 		I_FreeSfx(S_sfx + i);
+	}
 #endif
 }
 

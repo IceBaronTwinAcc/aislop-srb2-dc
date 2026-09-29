@@ -68,6 +68,7 @@ typedef BOOL (WINAPI *p_SetProcessAffinityMask) (HANDLE, DWORD_PTR);
 #include <malloc.h>
 //#include <conio/conio.h>
 #include <dc/pvr.h>
+#include <dc/fs_dcload.h>
 void __set_fpscr(long); // in libgcc / kernel's startup.s?
 #else
 #include <stdio.h>
@@ -2193,6 +2194,10 @@ INT32 I_StartupSystem(void)
 #ifdef _DEBUG
 	//gdb_breakpoint();
 #endif
+	// Booted from disc there is no loader to return to: KOS's default
+	// ARCH_EXIT_RETURN re-enters the already-used program image and crashes.
+	if (*DCLOADMAGICADDR != DCLOADMAGICVALUE)
+		arch_set_exit_path(ARCH_EXIT_MENU);
 #endif
 	SDL_VERSION(&SDLcompiled)
 	SDLlinked = SDL_Linked_Version();
