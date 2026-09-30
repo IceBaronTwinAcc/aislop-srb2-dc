@@ -846,6 +846,9 @@ static void Polyobj_linkToBlockmap(polyobj_t *po)
 	if (po->isBad || po->linked)
 		return;
 
+	if (!polyblocklinks)
+		polyblocklinks = Z_Calloc(sizeof(*polyblocklinks) * bmapwidth * bmapheight, PU_LEVEL, NULL);
+
 	// 2/26/06: start line box with values of first vertex, not INT32_MIN/INT32_MAX
 	blockbox[BOXLEFT]   = blockbox[BOXRIGHT] = po->vertices[0]->x;
 	blockbox[BOXBOTTOM] = blockbox[BOXTOP]   = po->vertices[0]->y;
@@ -903,7 +906,7 @@ static void Polyobj_removeFromBlockmap(polyobj_t *po)
 		{
 			if (!(x < 0 || y < 0 || x >= bmapwidth || y >= bmapheight))
 			{
-				rover = polyblocklinks[y * bmapwidth + x];
+				rover = polyblocklinks ? polyblocklinks[y * bmapwidth + x] : NULL;
 
 				while (rover && rover->po != po)
 					rover = (polymaplink_t *)(rover->link.next);

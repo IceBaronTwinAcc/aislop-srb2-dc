@@ -102,9 +102,10 @@ boolean levelloading;
 // Blockmap size.
 INT32 bmapwidth, bmapheight; // size in mapblocks
 
-INT32 *blockmap; // INT32 for large maps
-// offsets in blockmap are from here
-INT32 *blockmaplump; // Big blockmap
+INT32 *blockmap; // INT32 for large maps: per-block offsets into blocklists
+// Linedef lists; each starts with a 0 header word and ends with
+// BLOCKLIST_END. 16-bit entries halve the memory used by big maps.
+UINT16 *blocklists;
 
 // origin of block map
 fixed_t bmaporgx, bmaporgy;
@@ -117,6 +118,9 @@ mobj_t **blocklinks;
 // Without special effect, this could be used as a PVS lookup as well.
 //
 UINT8 *rejectmatrix;
+#ifdef _arch_dreamcast
+#define DC_MAX_REJECT_SIZE (512*1024)
+#endif
 
 // Maintain single and multi player starting spots.
 INT32 numdmstarts, numcoopstarts, numredctfstarts, numbluectfstarts;
@@ -383,8 +387,6 @@ static void P_LoadSegs(lumpnum_t lumpnum)
 		if (rendermode != render_soft && rendermode != render_none)
 		{
 			li->flength = P_SegLengthf(li);
-			//Hurdler: 04/12/2000: for now, only used in hardware mode
-			li->lightmaps = NULL; // list of static lightmap for this seg
 		}
 #endif
 
@@ -1391,6 +1393,10 @@ static void P_CreateBlockMap(void)
 {
 	register size_t i;
 	fixed_t minx = INT32_MAX, miny = INT32_MAX, maxx = INT32_MIN, maxy = INT32_MIN;
+
+	if (numlines >= BLOCKLIST_END)
+		I_Error("P_CreateBlockMap: too many linedefs (%"PRIdS")", numlines);
+
 	// First find limits of map
 
 	for (i = 0; i < numvertexes; i++)
@@ -1525,43 +1531,42 @@ static void P_CreateBlockMap(void)
 			}
 		}
 
-		// Compute the total size of the blockmap.
+		// Compute the total size of the linedef lists.
 		//
-		// Compression of empty blocks is performed by reserving two offset words
-		// at tot and tot+1.
-		//
-		// 4 words, unused if this routine is called, are reserved at the start.
+		// Compression of empty blocks is performed by reserving an empty
+		// list at the start that all empty blocks share.
 		{
-			size_t count = tot + 6; // we need at least 1 word per block, plus reserved's
+			size_t count = 2; // shared empty list
 
 			for (i = 0; i < tot; i++)
 				if (bmap[i].n)
 					count += bmap[i].n + 2; // 1 header word + 1 trailer word + blocklist
 
-			// Allocate blockmap lump with computed count
-			blockmaplump = Z_Calloc(sizeof (*blockmaplump) * count, PU_LEVEL, NULL);
+			blockmap = Z_Malloc(sizeof (*blockmap) * tot, PU_LEVEL, NULL);
+			blocklists = Z_Malloc(sizeof (*blocklists) * count, PU_LEVEL, NULL);
 		}
 
 		// Now compress the blockmap.
 		{
-			size_t ndx = tot += 4; // Advance index to start of linedef lists
+			size_t ndx = 0;
 			bmap_t *bp = bmap; // Start of uncompressed blockmap
 
-			blockmaplump[ndx++] = 0; // Store an empty blockmap list at start
-			blockmaplump[ndx++] = -1; // (Used for compression)
+			blocklists[ndx++] = 0; // Store an empty blockmap list at start
+			blocklists[ndx++] = BLOCKLIST_END; // (Used for compression)
 
-			for (i = 4; i < tot; i++, bp++)
+			for (i = 0; i < tot; i++, bp++)
 				if (bp->n) // Non-empty blocklist
 				{
-					blockmaplump[blockmaplump[i] = (INT32)(ndx++)] = 0; // Store index & header
+					blockmap[i] = (INT32)ndx;
+					blocklists[ndx++] = 0; // Store header
 					do
-						blockmaplump[ndx++] = bp->list[--bp->n]; // Copy linedef list
+						blocklists[ndx++] = (UINT16)bp->list[--bp->n]; // Copy linedef list
 					while (bp->n);
-					blockmaplump[ndx++] = -1; // Store trailer
+					blocklists[ndx++] = BLOCKLIST_END; // Store trailer
 					Z_Free(bp->list); // Free linedef list
 				}
 				else // Empty blocklist: point to reserved empty blocklist
-					blockmaplump[i] = (INT32)tot;
+					blockmap[i] = 0;
 
 			free(bmap); // Free uncompressed blockmap
 		}
@@ -1570,12 +1575,11 @@ static void P_CreateBlockMap(void)
 		size_t count = sizeof (*blocklinks) * bmapwidth * bmapheight;
 		// clear out mobj chains (copied from from P_LoadBlockMap)
 		blocklinks = Z_Calloc(count, PU_LEVEL, NULL);
-		blockmap = blockmaplump + 4;
 
 #ifdef POLYOBJECTS
 		// haleyjd 2/22/06: setup polyobject blockmap
-		count = sizeof(*polyblocklinks) * bmapwidth * bmapheight;
-		polyblocklinks = Z_Calloc(count, PU_LEVEL, NULL);
+		// (allocated on demand when a polyobject is first linked)
+		polyblocklinks = NULL;
 #endif
 	}
 }
@@ -1606,47 +1610,47 @@ static boolean P_LoadBlockMap(lumpnum_t lumpnum)
 		return false;
 
 	{
-		size_t i;
-		INT16 *wadblockmaplump = malloc(count); //INT16 *wadblockmaplump = W_CacheLumpNum (lump, PU_LEVEL);
+		size_t i, tot;
 
-		if (wadblockmaplump) W_ReadLump(lumpnum, wadblockmaplump);
-		else return false;
+		// The linedef lists keep the lump's 16-bit layout (offsets are
+		// relative to the start of the lump); the per-block offsets are
+		// expanded to INT32.
 		count /= 2;
-		blockmaplump = Z_Calloc(sizeof (*blockmaplump) * count, PU_LEVEL, 0);
+		blocklists = Z_Malloc(sizeof (*blocklists) * count, PU_LEVEL, NULL);
+		W_ReadLump(lumpnum, blocklists);
 
-		// killough 3/1/98: Expand wad blockmap into larger internal one,
-		// by treating all offsets except -1 as unsigned and zero-extending
-		// them. This potentially doubles the size of blockmaps allowed,
-		// because Doom originally considered the offsets as always signed.
+		for (i = 0; i < count; i++)
+			blocklists[i] = (UINT16)SHORT(blocklists[i]);
 
-		blockmaplump[0] = SHORT(wadblockmaplump[0]);
-		blockmaplump[1] = SHORT(wadblockmaplump[1]);
-		blockmaplump[2] = (INT32)(SHORT(wadblockmaplump[2])) & 0xffff;
-		blockmaplump[3] = (INT32)(SHORT(wadblockmaplump[3])) & 0xffff;
+		bmaporgx = ((INT16)blocklists[0])<<FRACBITS;
+		bmaporgy = ((INT16)blocklists[1])<<FRACBITS;
+		bmapwidth = blocklists[2];
+		bmapheight = blocklists[3];
 
-		for (i = 4; i < count; i++)
+		tot = (size_t)bmapwidth * bmapheight;
+		if (count < 4 || tot > count - 4)
 		{
-			INT16 t = SHORT(wadblockmaplump[i]);          // killough 3/1/98
-			blockmaplump[i] = t == -1 ? (INT32)-1 : (INT32) t & 0xffff;
+			Z_Free(blocklists);
+			blocklists = NULL;
+			return false;
 		}
 
-		free(wadblockmaplump);
-
-		bmaporgx = blockmaplump[0]<<FRACBITS;
-		bmaporgy = blockmaplump[1]<<FRACBITS;
-		bmapwidth = blockmaplump[2];
-		bmapheight = blockmaplump[3];
+		// killough 3/1/98: treat all offsets as unsigned. This potentially
+		// doubles the size of blockmaps allowed, because Doom originally
+		// considered the offsets as always signed.
+		blockmap = Z_Malloc(sizeof (*blockmap) * tot, PU_LEVEL, NULL);
+		for (i = 0; i < tot; i++)
+			blockmap[i] = blocklists[4 + i];
 	}
 
 	// clear out mobj chains
 	count = sizeof (*blocklinks)* bmapwidth*bmapheight;
 	blocklinks = Z_Calloc(count, PU_LEVEL, NULL);
-	blockmap = blockmaplump+4;
 
 #ifdef POLYOBJECTS
 	// haleyjd 2/22/06: setup polyobject blockmap
-	count = sizeof(*polyblocklinks) * bmapwidth * bmapheight;
-	polyblocklinks = Z_Calloc(count, PU_LEVEL, NULL);
+	// (allocated on demand when a polyobject is first linked)
+	polyblocklinks = NULL;
 #endif
 	return true;
 /* Original
@@ -2211,6 +2215,14 @@ noscript:
 	P_LoadSubsectors(lastloadedmaplumpnum + ML_SSECTORS);
 	P_LoadNodes(lastloadedmaplumpnum + ML_NODES);
 	P_LoadSegs(lastloadedmaplumpnum + ML_SEGS);
+#ifdef _arch_dreamcast
+	// REJECT only short-cuts P_CheckSight, and grows with the square of the
+	// sector count (2.8MB for Deep Sea Zone 2), which doesn't fit in the
+	// Dreamcast's 16MB alongside the rest of such a map.
+	if (W_LumpLength(lastloadedmaplumpnum + ML_REJECT) > DC_MAX_REJECT_SIZE)
+		rejectmatrix = NULL;
+	else
+#endif
 	rejectmatrix = W_CacheLumpNum(lastloadedmaplumpnum + ML_REJECT, PU_LEVEL);
 	P_GroupLines();
 

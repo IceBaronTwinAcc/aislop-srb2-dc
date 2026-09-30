@@ -777,7 +777,7 @@ static void readlevelheader(MYFILE *f, INT32 num)
 	} while (!myfeof(f)); // finish when the line is empty
 }
 
-#ifdef DC_GLDC
+#ifdef DYNAMIC_CUTSCENES
 static void DEH_EnsureCutsceneScenes(INT32 num, INT32 count)
 {
 	const INT32 oldcount = cutscenes[num].maxscenes;
@@ -801,7 +801,7 @@ static void readcutscenescene(MYFILE *f, INT32 num, INT32 scenenum)
 	INT32 i;
 	UINT16 usi;
 
-#ifdef DC_GLDC
+#ifdef DYNAMIC_CUTSCENES
 	DEH_EnsureCutsceneScenes(num, scenenum + 1);
 #endif
 	DEH_WriteUndoline("SCENETEXT", cutscenes[num].scene[scenenum].text, UNDO_ENDTEXT);
@@ -1143,6 +1143,10 @@ static void readcutscene(MYFILE *f, INT32 num)
 			if (!strcmp(word, "NUMSCENES"))
 			{
 				cutscenes[num].numscenes = value;
+#ifdef DYNAMIC_CUTSCENES
+				// Scenes are indexed up to numscenes-1, and scene 0 always.
+				DEH_EnsureCutsceneScenes(num, max(1, min(value, 128)));
+#endif
 			}
 			else if (!strcmp(word, "SCENE"))
 			{

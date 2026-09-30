@@ -1232,7 +1232,7 @@ static inline void D_MakeTitleString(char *s)
 
 static inline void D_InitCutsceneInfo(void)
 {
-#ifdef DC_GLDC
+#ifdef DYNAMIC_CUTSCENES
 	INT32 i;
 
 	for (i = 0; i < 128; i++)

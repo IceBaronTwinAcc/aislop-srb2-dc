@@ -42,6 +42,15 @@ extern UINT8 dc_hires;
 
 extern UINT8 *dc_source; // first pixel in a column
 
+// Z_MallocAlign alignment (in bits) for translucency, translation and colormap
+// tables. The x86 assembly drawers need them 64KB-aligned; C code doesn't, and
+// the padding costs up to 64KB per table (over 2MB for the skin tables).
+#ifdef USEASM
+#define R_TABLE_ALIGNBITS 16
+#else
+#define R_TABLE_ALIGNBITS 5
+#endif
+
 // translucency stuff here
 extern UINT8 *transtables; // translucency tables, should be (*transtables)[5][256][256]
 extern UINT8 *dc_transmap;

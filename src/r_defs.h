@@ -370,7 +370,7 @@ typedef struct line_s
 	sector_t *backsector;
 
 	size_t validcount; // if == validcount, already checked
-#if 1//#ifdef WALLSPLATS
+#ifdef WALLSPLATS
 	void *splats; // wallsplat_t list
 #endif
 	INT32 firsttag, nexttag; // improves searches for tags.
@@ -507,8 +507,6 @@ typedef struct seg_s
 
 #ifdef HWRENDER
 	float flength; // length of the seg, used by hardware renderer
-
-	lightmap_t *lightmaps; // for static lightmap
 #endif
 
 	// Why slow things down by calculating lightlists for every thick side?

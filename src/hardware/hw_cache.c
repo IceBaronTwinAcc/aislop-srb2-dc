@@ -632,7 +632,9 @@ void HWR_FreeTextureCache(void)
 	for (j = 0; j < numwadfiles; j++)
 		for (i = 0; i < wadfiles[j]->numlumps; i++)
 		{
-			GLPatch_t *grpatch = &(wadfiles[j]->hwrcache[i]);
+			GLPatch_t *grpatch = wadfiles[j]->hwrcache[i];
+			if (!grpatch)
+				continue;
 			while (grpatch->mipmap.nextcolormap)
 			{
 				GLMipmap_t *grmip = grpatch->mipmap.nextcolormap;
@@ -843,7 +845,7 @@ static void HWR_PrecacheSpritePatch(lumpnum_t lumpnum, const UINT8 *colormap)
 	if (!hwr_pin_level_sprite_lumps)
 		W_CacheLumpNum(lumpnum, PU_CACHE);
 #endif
-	grpatch = &(wadfiles[WADFILENUM(lumpnum)]->hwrcache[LUMPNUM(lumpnum)]);
+	grpatch = W_GetGLPatch(WADFILENUM(lumpnum), LUMPNUM(lumpnum));
 	if (grpatch->mipmap.downloaded || grpatch->mipmap.grInfo.data)
 		return;
 #if defined(_arch_dreamcast) && !defined(DC_PVR)
@@ -1243,7 +1245,7 @@ void HWR_GetFlat(lumpnum_t flatlumpnum)
 {
 	GLMipmap_t *grmip;
 
-	grmip = &(wadfiles[WADFILENUM(flatlumpnum)]->hwrcache[LUMPNUM(flatlumpnum)].mipmap);
+	grmip = &W_GetGLPatch(WADFILENUM(flatlumpnum), LUMPNUM(flatlumpnum))->mipmap;
 
 	if (!grmip->downloaded && !grmip->grInfo.data)
 		HWR_CacheFlat(grmip, flatlumpnum);
@@ -1473,7 +1475,7 @@ GLPatch_t *HWR_GetPic(lumpnum_t lumpnum)
 {
 	GLPatch_t *grpatch;
 
-	grpatch = &(wadfiles[lumpnum>>16]->hwrcache[lumpnum & 0xffff]);
+	grpatch = W_GetGLPatch((UINT16)(lumpnum>>16), (UINT16)(lumpnum & 0xffff));
 
 	if (!grpatch->mipmap.downloaded && !grpatch->mipmap.grInfo.data)
 	{

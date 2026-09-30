@@ -68,7 +68,11 @@ typedef struct wadfile_s
 	lumpinfo_t *lumpinfo;
 	lumpcache_t *lumpcache;
 #ifdef HWRENDER
-	GLPatch_t *hwrcache; // patches are cached in renderer's native format
+	// patches are cached in renderer's native format; entries are
+	// allocated on first use (see W_GetGLPatch)
+	GLPatch_t **hwrcache;
+	void *hwrcachechunks; // allocation chunks backing hwrcache entries
+	UINT16 hwrcacheleft; // unused entries in the newest chunk
 #endif
 	UINT16 numlumps; // this wad's number of resources
 	FILE *handle;
@@ -119,6 +123,7 @@ void *W_CacheLumpName(const char *name, INT32 tag);
 void *W_CachePatchName(const char *name, INT32 tag);
 
 #ifdef HWRENDER
+GLPatch_t *W_GetGLPatch(UINT16 wad, UINT16 lump); // hardware patch info for a lump
 //void *W_CachePatchNumPwad(UINT16 wad, UINT16 lump, INT32 tag); // return a patch_t
 void *W_CachePatchNum(lumpnum_t lumpnum, INT32 tag); // return a patch_t
 #else

@@ -526,7 +526,7 @@ static void R_InitColormaps(void)
 
 	// Load in the light tables, now 64k aligned for smokie...
 	lump = W_GetNumForName("COLORMAP");
-	colormaps = Z_MallocAlign(W_LumpLength (lump), PU_STATIC, NULL, 16);
+	colormaps = Z_MallocAlign(W_LumpLength (lump), PU_STATIC, NULL, R_TABLE_ALIGNBITS);
 	W_ReadLump(lump, colormaps);
 
 	// Init Boom colormaps.
@@ -594,7 +594,7 @@ INT32 R_ColormapNumForName(char *name)
 	foundcolormaps[num_extra_colormaps] = lump;
 
 	// aligned on 8 bit for asm code
-	extra_colormaps[num_extra_colormaps].colormap = Z_MallocAlign(W_LumpLength(lump), PU_LEVEL, NULL, 16);
+	extra_colormaps[num_extra_colormaps].colormap = Z_MallocAlign(W_LumpLength(lump), PU_LEVEL, NULL, R_TABLE_ALIGNBITS);
 	W_ReadLump(lump, extra_colormaps[num_extra_colormaps].colormap);
 
 	// We set all params of the colormap to normal because there
@@ -899,7 +899,7 @@ void R_CreateColormap2(char *p1, char *p2, char *p3)
 #define ABS2(x) ((x) < 0 ? -(x) : (x))
 	if (rendermode == render_soft)
 	{
-		colormap_p = Z_MallocAlign((256 * 34) + 10, PU_LEVEL, NULL, 16);
+		colormap_p = Z_MallocAlign((256 * 34) + 10, PU_LEVEL, NULL, R_TABLE_ALIGNBITS);
 		extra_colormaps[mapnum].colormap = (UINT8 *)colormap_p;
 
 		for (p = 0; p < 34; p++)

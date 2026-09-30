@@ -140,9 +140,15 @@ typedef struct
 	UINT16 textypos;
 } scene_t;
 
+// Dreamcast has 16MB of RAM: a fixed 128x128 scene table costs 2.2MB, which
+// large maps (e.g. Deep Sea Zone 2) need, so scenes are allocated on demand.
+#ifdef _arch_dreamcast
+#define DYNAMIC_CUTSCENES
+#endif
+
 typedef struct
 {
-#ifdef DC_GLDC
+#ifdef DYNAMIC_CUTSCENES
 	scene_t *scene;
 	INT32 maxscenes;
 #else

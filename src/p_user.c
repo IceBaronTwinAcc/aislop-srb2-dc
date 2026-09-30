@@ -7524,7 +7524,7 @@ if (gametype == GT_TAG)
 					offset = by*bmapwidth + bx;
 
 					// haleyjd 02/22/06: consider polyobject lines
-					plink = polyblocklinks[offset];
+					plink = polyblocklinks ? polyblocklinks[offset] : NULL;
 
 					while (plink)
 					{
@@ -9432,7 +9432,7 @@ void P_MoveChaseCamera(player_t *player, camera_t *thiscam, boolean netcalled)
 				offset = by*bmapwidth + bx;
 
 				// haleyjd 02/22/06: consider polyobject lines
-				plink = polyblocklinks[offset];
+				plink = polyblocklinks ? polyblocklinks[offset] : NULL;
 
 				while (plink)
 				{

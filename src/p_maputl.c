@@ -766,7 +766,7 @@ void P_SetPrecipitationThingPosition(precipmobj_t *thing)
 boolean P_BlockLinesIterator(INT32 x, INT32 y, boolean (*func)(line_t *))
 {
 	INT32 offset;
-	const INT32 *list; // Big blockmap
+	const UINT16 *list; // Big blockmap
 #ifdef POLYOBJECTS
 	polymaplink_t *plink; // haleyjd 02/22/06
 #endif
@@ -779,7 +779,7 @@ boolean P_BlockLinesIterator(INT32 x, INT32 y, boolean (*func)(line_t *))
 
 #ifdef POLYOBJECTS
 	// haleyjd 02/22/06: consider polyobject lines
-	plink = polyblocklinks[offset];
+	plink = polyblocklinks ? polyblocklinks[offset] : NULL;
 
 	while (plink)
 	{
@@ -806,7 +806,7 @@ boolean P_BlockLinesIterator(INT32 x, INT32 y, boolean (*func)(line_t *))
 	offset = *(blockmap + offset); // offset = blockmap[y*bmapwidth+x];
 
 	// First index is really empty, so +1 it.
-	for (list = blockmaplump + offset + 1; *list != -1; list++)
+	for (list = blocklists + offset + 1; *list != BLOCKLIST_END; list++)
 	{
 		ld = &lines[*list];
 

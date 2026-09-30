@@ -283,7 +283,13 @@ static void PVR_EvictUnusedTextures(boolean force)
 			break;
 		texture = *oldest;
 		*oldest = texture->nextmipmap;
-		PVR_ReleaseTextureMemory(texture->downloaded);
+		// A texture the open scene hasn't referenced can be freed right away
+		// (the previous render is done); deferring it would reclaim nothing
+		// for the upload that forced this eviction.
+		if (pvr_scene_open && texture->pvr_last_used != pvr_frame_number)
+			pvr_mem_free((pvr_ptr_t)(uintptr_t)texture->downloaded);
+		else
+			PVR_ReleaseTextureMemory(texture->downloaded);
 		texture->downloaded = 0;
 		texture->nextmipmap = NULL;
 		texture->pvr_last_used = 0;

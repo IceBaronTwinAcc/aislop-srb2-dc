@@ -297,8 +297,9 @@ boolean PIT_PushableMoved(mobj_t *thing);
 // P_SETUP
 //
 extern UINT8 *rejectmatrix; // for fast sight rejection
-extern INT32 *blockmaplump; // offsets in blockmap are from here
-extern INT32 *blockmap; // Big blockmap
+extern INT32 *blockmap; // Big blockmap: per-block offsets into blocklists
+extern UINT16 *blocklists; // blockmap linedef lists
+#define BLOCKLIST_END 0xFFFF // blocklists list terminator
 extern INT32 bmapwidth;
 extern INT32 bmapheight; // in mapblocks
 extern fixed_t bmaporgx;

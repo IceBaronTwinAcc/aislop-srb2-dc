@@ -405,7 +405,15 @@ static void *DC_MusicCallback(snd_stream_hnd_t hnd, int smp_req, int *smp_recv)
 
     if (smp_req > (int)sizeof(dc_music_buf))
         smp_req = (int)sizeof(dc_music_buf);
-    bytes = min((size_t)smp_req, dc_music_ring_used) & ~(size_t)31;
+    // KOS splits stereo data into two channels and DMAs each to SPU RAM,
+    // which needs 32-byte aligned offsets, so hand out multiples of 64.
+    bytes = min((size_t)smp_req, dc_music_ring_used) & ~(size_t)63;
+    if (!bytes)
+    {
+        *smp_recv = 0;
+        mutex_unlock(&dc_music_ring_mutex);
+        return NULL;
+    }
     first = min(bytes, DC_MUSIC_RING_SIZE - dc_music_ring_read);
     memcpy(dc_music_buf, dc_music_ring + dc_music_ring_read, first);
     if (first != bytes)

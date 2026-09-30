@@ -70,6 +70,35 @@ static size_t POLYPOOLSIZE = 1024000;
 static UINT8 *gr_polypool = NULL;
 static UINT8 *gr_ppcurrent;
 static size_t gr_ppfree;
+#else
+// Plane polygons are bump-allocated from PU_HWRPLANE chunks instead of one
+// zone block each: big maps build tens of thousands of tiny polygons, and the
+// per-block zone/malloc overhead used to rival the polygon data itself.
+// Polygons released while splitting are kept on per-size free lists for reuse.
+// The chunks are released with the level's other PU_HWRPLANE memory.
+#define POLYCHUNKSIZE (16*1024)
+#define POLYFREELISTS 32
+static UINT8 *gr_ppchunk;
+static size_t gr_ppchunkfree;
+static poly_t *gr_polyfree[POLYFREELISTS];
+
+static void *HWR_PlaneAlloc(size_t size)
+{
+	void *p;
+
+	size = (size + 3) & ~(size_t)3;
+	if (size > gr_ppchunkfree)
+	{
+		if (size > POLYCHUNKSIZE/4)
+			return Z_Malloc(size, PU_HWRPLANE, NULL);
+		gr_ppchunk = Z_Malloc(POLYCHUNKSIZE, PU_HWRPLANE, NULL);
+		gr_ppchunkfree = POLYCHUNKSIZE;
+	}
+	p = gr_ppchunk;
+	gr_ppchunk += size;
+	gr_ppchunkfree -= size;
+	return p;
+}
 #endif
 
 // only between levels, clear poly pool
@@ -78,6 +107,11 @@ static void HWR_ClearPolys(void)
 #ifndef ZPLANALLOC
 	gr_ppcurrent = gr_polypool;
 	gr_ppfree = POLYPOOLSIZE;
+#else
+	// the previous level's chunks were freed with the PU_HWRPLANE tag
+	gr_ppchunk = NULL;
+	gr_ppchunkfree = 0;
+	memset(gr_polyfree, 0, sizeof (gr_polyfree));
 #endif
 }
 
@@ -113,7 +147,13 @@ static poly_t *HWR_AllocPoly(INT32 numpts)
 	poly_t *p;
 	size_t size = sizeof (poly_t) + sizeof (polyvertex_t) * numpts;
 #ifdef ZPLANALLOC
-	p = Z_Malloc(size, PU_HWRPLANE, NULL);
+	if (numpts > 0 && numpts < POLYFREELISTS && gr_polyfree[numpts])
+	{
+		p = gr_polyfree[numpts];
+		memcpy(&gr_polyfree[numpts], p->pts, sizeof (poly_t *));
+	}
+	else
+		p = HWR_PlaneAlloc(size);
 #else
 #ifdef PARANOIA
 	if (!gr_polypool)
@@ -139,7 +179,7 @@ static polyvertex_t *HWR_AllocVertex(void)
 	polyvertex_t *p;
 	size_t size = sizeof (polyvertex_t);
 #ifdef ZPLANALLOC
-	p = Z_Malloc(size, PU_HWRPLANE, NULL);
+	p = HWR_PlaneAlloc(size);
 #else
 	if (gr_ppfree < size)
 		I_Error("HWR_AllocVertex(): no more memory %u bytes left, %u bytes needed\n\n%s\n",
@@ -157,7 +197,12 @@ static polyvertex_t *HWR_AllocVertex(void)
 static void HWR_FreePoly(poly_t *poly)
 {
 #ifdef ZPLANALLOC
-	Z_Free(poly);
+	// keep it for reuse by the next polygon with the same point count
+	if (poly->numpts > 0 && poly->numpts < POLYFREELISTS)
+	{
+		memcpy(poly->pts, &gr_polyfree[poly->numpts], sizeof (poly_t *));
+		gr_polyfree[poly->numpts] = poly;
+	}
 #else
 	const size_t size = sizeof (poly_t) + sizeof (polyvertex_t) * poly->numpts;
 	memset(poly, 0x00, size);

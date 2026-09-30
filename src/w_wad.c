@@ -230,9 +230,6 @@ UINT16 W_LoadWadFile(const char *filename)
 	wadfile_t *wadfile;
 	UINT32 numlumps;
 	size_t i;
-#ifdef HWRENDER
-	GLPatch_t *grPatch;
-#endif
 	INT32 compressed = 0;
 	size_t packetsize = 0;
 	serverinfo_pak *dummycheck = NULL;
@@ -414,12 +411,11 @@ UINT16 W_LoadWadFile(const char *filename)
 	// allocates GLPatch info structures STATIC from the start,
 	// because these were causing a lot of fragmentation of the heap,
 	// considering they are never freed.
-	grPatch = Z_Calloc(numlumps * sizeof (*grPatch), PU_HWRPATCHINFO, &(wadfile->hwrcache)); // never freed
-	for (i = 0; i < numlumps; i++)
-	{
-		// store the software patch lump number for each GLPatch
-		grPatch[i].patchlump = (numwadfiles<<16) + (UINT16)i;
-	}
+	// Only a pointer per lump up front: most lumps are never used as
+	// hardware patches, and a full GLPatch_t per lump costs hundreds of KB.
+	Z_Calloc(numlumps * sizeof (*wadfile->hwrcache), PU_HWRPATCHINFO, &(wadfile->hwrcache)); // never freed
+	wadfile->hwrcachechunks = NULL;
+	wadfile->hwrcacheleft = 0;
 #endif
 
 	//
@@ -456,6 +452,12 @@ void W_UnloadWadFile(UINT16 num)
 	if (rendermode != render_soft && rendermode != render_none)
 		HWR_FreeTextureCache();
 	Z_Free(delwad->hwrcache);
+	while (delwad->hwrcachechunks)
+	{
+		void *next = *(void **)delwad->hwrcachechunks;
+		Z_Free(delwad->hwrcachechunks);
+		delwad->hwrcachechunks = next;
+	}
 #endif
 	if (*lumpcache)
 	{
@@ -899,6 +901,40 @@ void *W_CacheLumpName(const char *name, INT32 tag)
 
 // Software-only compile cache the data without conversion
 #ifdef HWRENDER
+#define GLPATCHCHUNK 32
+typedef struct glpatchchunk_s
+{
+	struct glpatchchunk_s *next; // must be first: see W_UnloadWadFile
+	GLPatch_t patches[GLPATCHCHUNK];
+} glpatchchunk_t;
+
+// Returns the hardware patch info of a lump, allocating it on first use.
+// Entries are never moved or freed while the wad is loaded.
+GLPatch_t *W_GetGLPatch(UINT16 wad, UINT16 lump)
+{
+	wadfile_t *wadfile = wadfiles[wad];
+	GLPatch_t *grPatch = wadfile->hwrcache[lump];
+
+	if (!grPatch)
+	{
+		glpatchchunk_t *chunk;
+
+		if (!wadfile->hwrcacheleft)
+		{
+			chunk = Z_Calloc(sizeof (*chunk), PU_HWRPATCHINFO, NULL);
+			chunk->next = wadfile->hwrcachechunks;
+			wadfile->hwrcachechunks = chunk;
+			wadfile->hwrcacheleft = GLPATCHCHUNK;
+		}
+		chunk = wadfile->hwrcachechunks;
+		grPatch = &chunk->patches[GLPATCHCHUNK - wadfile->hwrcacheleft--];
+		// store the software patch lump number for each GLPatch
+		grPatch->patchlump = ((lumpnum_t)wad<<16) + lump;
+		wadfile->hwrcache[lump] = grPatch;
+	}
+	return grPatch;
+}
+
 static inline void *W_CachePatchNumPwad(UINT16 wad, UINT16 lump, INT32 tag)
 {
 	GLPatch_t *grPatch;
@@ -909,7 +945,7 @@ static inline void *W_CachePatchNumPwad(UINT16 wad, UINT16 lump, INT32 tag)
 	if (!TestValidLump(wad, lump))
 		return NULL;
 
-	grPatch = &(wadfiles[wad]->hwrcache[lump]);
+	grPatch = W_GetGLPatch(wad, lump);
 
 	if (grPatch->mipmap.grInfo.data)
 	{

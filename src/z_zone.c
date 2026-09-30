@@ -188,11 +188,11 @@ void Z_Free(void *ptr)
 	if (block->user != NULL)
 		*block->user = NULL;
 
-	// Free the memory and get rid of the block.
-	free(block->real);
+	// Unlink the block, then free it; the block descriptor lives in the
+	// same allocation as the data.
 	block->prev->next = block->next;
 	block->next->prev = block->prev;
-	free(block);
+	free(block->real);
 #ifdef VALGRIND_DESTROY_MEMPOOL
 	VALGRIND_DESTROY_MEMPOOL(block);
 #endif
@@ -242,15 +242,18 @@ void *Z_MallocAlign(size_t size, INT32 tag, void *user, INT32 alignbits)
 	CONS_Debug(DBG_MEMORY, "Z_Malloc %s:%d\n", file, line);
 #endif
 
-	block = xm(sizeof *block);
 #ifdef HAVE_VALGRIND
 	padsize += (1<<sizeof(size_t))*2;
 #endif
-	ptr = xm(blocksize + padsize*2);
+	// The block descriptor is stored at the start of the same allocation as
+	// the data, halving the number of mallocs (and their per-chunk overhead)
+	// for every zone block.
+	ptr = xm(sizeof *block + blocksize + padsize*2);
+	block = ptr;
 
 	// This horrible calculation makes sure that "given" is aligned
 	// properly.
-	given = (void *)((size_t)((UINT8 *)ptr + extrabytes + sizeof *hdr + padsize/2)
+	given = (void *)((size_t)((UINT8 *)ptr + sizeof *block + extrabytes + sizeof *hdr + padsize/2)
 		& ~extrabytes);
 
 	// The mem header lives 'sizeof (memhdr_t)' bytes before given.

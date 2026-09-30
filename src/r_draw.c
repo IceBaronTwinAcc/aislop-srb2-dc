@@ -162,7 +162,7 @@ void R_LoadSkinTable(void)
 	INT32 i;
 
 	for (i = 0; i < MAXSKINS; i++)
-		translationtables[i] = Z_MallocAlign (256*(MAXSKINCOLORS-1), PU_STATIC, NULL, 16);
+		translationtables[i] = Z_MallocAlign (256*(MAXSKINCOLORS-1), PU_STATIC, NULL, R_TABLE_ALIGNBITS);
 }
 
 /**	\brief The R_InitTranslationTables
@@ -174,11 +174,20 @@ void R_InitTranslationTables(void)
 	INT32 i, j;
 	UINT8 bi;
 
+#if defined (_arch_dreamcast) && defined (HWRENDER)
+	// The translucency tables are only read by the software renderer. The
+	// render mode is fixed at startup on Dreamcast, so hardware mode keeps
+	// the 576 KB for level data.
+	if (rendermode != render_soft)
+		transtables = NULL;
+	else
+#endif
+	{
 	// Load here the transparency lookup tables 'TINTTAB'
 	// NOTE: the TINTTAB resource MUST BE aligned on 64k for the asm
 	// optimised code (in other words, transtables pointer low word is 0)
 	transtables = Z_MallocAlign(NUMTRANSTABLES*0x10000, PU_STATIC,
-		NULL, 16);
+		NULL, R_TABLE_ALIGNBITS);
 
 	W_ReadLump(W_GetNumForName("TRANS10"), transtables);
 	W_ReadLump(W_GetNumForName("TRANS20"), transtables+0x10000);
@@ -189,10 +198,11 @@ void R_InitTranslationTables(void)
 	W_ReadLump(W_GetNumForName("TRANS70"), transtables+0x60000);
 	W_ReadLump(W_GetNumForName("TRANS80"), transtables+0x70000);
 	W_ReadLump(W_GetNumForName("TRANS90"), transtables+0x80000);
+	}
 
 	// The old "default" transtable for thok mobjs and such
 	defaulttranslationtables =
-		Z_MallocAlign(256*MAXSKINCOLORS, PU_STATIC, NULL, 16);
+		Z_MallocAlign(256*MAXSKINCOLORS, PU_STATIC, NULL, R_TABLE_ALIGNBITS);
 
 	// Translate the colors specified
 	for (i = 0; i < 256; i++)
@@ -271,7 +281,7 @@ void R_InitTranslationTables(void)
 		}
 	}
 
-	bosstranslationtables = Z_MallocAlign(256, PU_STATIC, NULL, 16);
+	bosstranslationtables = Z_MallocAlign(256, PU_STATIC, NULL, R_TABLE_ALIGNBITS);
 
 	for (i = 0; i < 256; i++)
 		bosstranslationtables[i] = (UINT8)i;
