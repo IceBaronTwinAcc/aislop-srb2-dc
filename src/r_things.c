@@ -178,13 +178,33 @@ static void R_RemoveSpriteLump(UINT16 wad,            // graphics patch
 //
 // Returns true if the sprite was succesfully added
 //
+void R_LoadSpriteCachedInfo(size_t lump)
+{
+	sprcache_t *info = &spritecachedinfo[lump];
+	const patch_t *patch = W_CacheLumpNum(spritecachedlump[lump], PU_CACHE);
+	INT16 width = SHORT(patch->width), height = SHORT(patch->height);
+	INT16 topoffset = SHORT(patch->topoffset);
+
+	info->offset = SHORT(patch->leftoffset)<<FRACBITS;
+	info->topoffset = topoffset<<FRACBITS;
+	info->height = height<<FRACBITS;
+
+#ifdef HWRENDER
+	//BP: we cannot use special tric in hardware mode because feet in ground caused by z-buffer
+	if (rendermode != render_soft && rendermode != render_none // not for psprite
+	 && topoffset>0 && topoffset<height)
+		// perfect is patch.height but sometime it is too high
+		info->topoffset = min(topoffset+4,height)<<FRACBITS;
+#endif
+	info->width = width<<FRACBITS;
+}
+
 static boolean R_AddSingleSpriteDef(const char *sprname, spritedef_t *spritedef, UINT16 wadnum, UINT16 startlump, UINT16 endlump)
 {
 	UINT16 l;
 	UINT8 frame;
 	UINT8 rotation;
 	lumpinfo_t *lumpinfo;
-	patch_t patch;
 
 	memset(sprtemp,0xFF, sizeof (sprtemp));
 	maxframe = (size_t)-1;
@@ -224,19 +244,10 @@ static boolean R_AddSingleSpriteDef(const char *sprname, spritedef_t *spritedef,
 
 			// store sprite info in lookup tables
 			//FIXME : numspritelumps do not duplicate sprite replacements
-			W_ReadLumpHeaderPwad(wadnum, l, &patch, sizeof (patch_t), 0);
-			spritecachedinfo[numspritelumps].width = SHORT(patch.width)<<FRACBITS;
-			spritecachedinfo[numspritelumps].offset = SHORT(patch.leftoffset)<<FRACBITS;
-			spritecachedinfo[numspritelumps].topoffset = SHORT(patch.topoffset)<<FRACBITS;
-			spritecachedinfo[numspritelumps].height = SHORT(patch.height)<<FRACBITS;
-
-#ifdef HWRENDER
-			//BP: we cannot use special tric in hardware mode because feet in ground caused by z-buffer
-			if (rendermode != render_soft && rendermode != render_none // not for psprite
-			 && SHORT(patch.topoffset)>0 && SHORT(patch.topoffset)<SHORT(patch.height))
-				// perfect is patch.height but sometime it is too high
-				spritecachedinfo[numspritelumps].topoffset = min(SHORT(patch.topoffset)+4,SHORT(patch.height))<<FRACBITS;
-#endif
+			// Header fields are loaded on first use (R_LoadSpriteCachedInfo)
+			// so boot does not have to read every sprite lump from disc.
+			spritecachedinfo[numspritelumps].width = SPRCACHE_UNLOADED;
+			spritecachedlump[numspritelumps] = ((lumpnum_t)wadnum << 16) + l;
 
 			//----------------------------------------------------
 
@@ -1108,6 +1119,7 @@ static void R_ProjectSprite(mobj_t *thing)
 	}
 
 	I_Assert(lump < MAXSPRITELUMPS);
+	R_EnsureSpriteCachedInfo(lump);
 
 	// calculate edges of the shape
 	if (thing->scale > 400)
@@ -1411,6 +1423,7 @@ static void R_ProjectPrecipitationSprite(precipmobj_t *thing)
 
 	// use single rotation for all views
 	lump = sprframe->lumpid[0];     //Fab: see note above
+	R_EnsureSpriteCachedInfo(lump);
 
 	// calculate edges of the shape
 	tx -= spritecachedinfo[lump].offset;

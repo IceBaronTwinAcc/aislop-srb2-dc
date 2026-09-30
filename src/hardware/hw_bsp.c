@@ -227,7 +227,7 @@ static INT32 polydistsize = 0;
 static boolean PolyLineDistances(const poly_t *poly, float x, float y,
 	float dx, float dy)
 {
-	float len = (float)sqrt(dx*dx + dy*dy);
+	float len = sqrtf(dx*dx + dy*dy);
 	INT32 i;
 
 	if (len <= 0.0f)
@@ -472,6 +472,7 @@ static inline void SearchDivline(node_t *bsp, fdivline_t *divline)
 //Hurdler: implement a loading status
 static size_t ls_count = 0;
 static UINT8 ls_percent = 0;
+static tic_t ls_lastdraw = 0;
 
 // poly : the convex polygon that encloses all child subsectors
 static void WalkBSPNode(INT32 bspnum, poly_t *poly, UINT16 *leafnode, fixed_t *bbox)
@@ -513,23 +514,30 @@ static void WalkBSPNode(INT32 bspnum, poly_t *poly, UINT16 *leafnode, fixed_t *b
 			HWR_SubsecPoly(bspnum&(~NF_SUBSECTOR), poly);
 			//Hurdler: implement a loading status
 
+			// A full-screen redraw and page flip per 2% step used to rival
+			// the polygon work itself; refresh a few times a second instead.
 			if (ls_count-- <= 0)
 			{
-				char s[16];
-				int x, y;
-
-				I_OsPolling();
 				ls_count = numsubsectors/50;
-				CON_Drawer();
-				sprintf(s, "%d%%", (++ls_percent)<<1);
-				x = BASEVIDWIDTH/2;
-				y = BASEVIDHEIGHT/2;
-				V_DrawPatchFill(W_CachePatchName("SRB2BACK",PU_CACHE));
-				M_DrawTextBox(x-58, y-8, 13, 1);
-				V_DrawString(x-50, y, V_YELLOWMAP, "Loading...");
-				V_DrawString(x+50-V_StringWidth(s), y, V_YELLOWMAP, s);
+				++ls_percent;
+				if (ls_percent == 1 || I_GetTime() - ls_lastdraw >= TICRATE/4)
+				{
+					char s[16];
+					int x, y;
 
-				I_UpdateNoVsync();
+					ls_lastdraw = I_GetTime();
+					I_OsPolling();
+					CON_Drawer();
+					sprintf(s, "%d%%", ls_percent<<1);
+					x = BASEVIDWIDTH/2;
+					y = BASEVIDHEIGHT/2;
+					V_DrawPatchFill(W_CachePatchName("SRB2BACK",PU_CACHE));
+					M_DrawTextBox(x-58, y-8, 13, 1);
+					V_DrawString(x-50, y, V_YELLOWMAP, "Loading...");
+					V_DrawString(x+50-V_StringWidth(s), y, V_YELLOWMAP, s);
+
+					I_UpdateNoVsync();
+				}
 			}
 		}
 		// Grow (never shrink) the nodebuilder's bbox to cover the plane
@@ -817,7 +825,7 @@ static void AdjustSegs(void)
 					+ FIXED_TO_FLOAT(FRACUNIT/2);
 				y = ((polyvertex_t *)lseg->v2)->y - ((polyvertex_t *)lseg->v1)->y
 					+ FIXED_TO_FLOAT(FRACUNIT/2);
-				lseg->flength = (float)hypot(x, y);
+				lseg->flength = sqrtf(x*x + y*y);
 				// BP: debug see this kind of segs
 				//if (nearv2 > NEARDIST*NEARDIST || nearv1 > NEARDIST*NEARDIST)
 				//    lseg->length = 1;

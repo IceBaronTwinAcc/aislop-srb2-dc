@@ -45,6 +45,12 @@ typedef struct
 } sprcache_t;
 
 extern sprcache_t *spritecachedinfo;
+// Sprite header info is read on first use; width holds this until then.
+#define SPRCACHE_UNLOADED (-0x7FFFFFFF - 1)
+extern lumpnum_t *spritecachedlump;
+void R_LoadSpriteCachedInfo(size_t lump);
+#define R_EnsureSpriteCachedInfo(l) \
+	do { if (spritecachedinfo[(l)].width == SPRCACHE_UNLOADED) R_LoadSpriteCachedInfo(l); } while (0)
 
 extern lighttable_t *colormaps;
 

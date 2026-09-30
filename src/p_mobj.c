@@ -6273,6 +6273,50 @@ void P_PushableThinker(mobj_t *mobj)
 }
 
 // Quick, optimized function for scenery
+static mobj_t *spiketoucher_spike;
+
+static boolean PIT_FindSpikeToucher(mobj_t *thing)
+{
+	const fixed_t blockdist = thing->radius + spiketoucher_spike->radius;
+
+	if (thing == spiketoucher_spike
+		|| !(thing->flags & (MF_SOLID|MF_SPECIAL|MF_SHOOTABLE)))
+		return true;
+	// Stop iterating as soon as anything touches the spike horizontally.
+	return abs(thing->x - spiketoucher_spike->x) >= blockdist
+		|| abs(thing->y - spiketoucher_spike->y) >= blockdist;
+}
+
+// Sprite spikes never move (no momentum, MF_NOGRAVITY|MF_NOCLIPHEIGHT), so
+// the per-tic position check in P_SceneryThinker only matters when something
+// is close enough to be hurt by one. Levels like Deep Sea Zone have well over
+// a thousand of them, and checking each every tic cost Dreamcast about a
+// third of the tic budget.
+static boolean P_StaticSpikeIsIdle(mobj_t *mobj)
+{
+	INT32 xl, xh, yl, yh, bx, by;
+
+	if ((mobj->type != MT_FLOORSPIKE && mobj->type != MT_CEILINGSPIKE)
+		|| (mobj->flags & (MF_NOGRAVITY|MF_NOCLIPHEIGHT)) != (MF_NOGRAVITY|MF_NOCLIPHEIGHT)
+		|| mobj->momx || mobj->momy || mobj->momz || mobj->pmomz)
+		return false;
+
+	xl = (unsigned)(mobj->x - mobj->radius - bmaporgx - MAXRADIUS)>>MAPBLOCKSHIFT;
+	xh = (unsigned)(mobj->x + mobj->radius - bmaporgx + MAXRADIUS)>>MAPBLOCKSHIFT;
+	yl = (unsigned)(mobj->y - mobj->radius - bmaporgy - MAXRADIUS)>>MAPBLOCKSHIFT;
+	yh = (unsigned)(mobj->y + mobj->radius - bmaporgy + MAXRADIUS)>>MAPBLOCKSHIFT;
+
+	spiketoucher_spike = mobj;
+	for (bx = xl; bx <= xh; bx++)
+		for (by = yl; by <= yh; by++)
+			if (!P_BlockThingsIterator(bx, by, PIT_FindSpikeToucher))
+				return false;
+
+	// What the skipped P_CheckPosition would have left for later thinkers.
+	tmfloorthing = NULL;
+	return true;
+}
+
 void P_SceneryThinker(mobj_t *mobj)
 {
 	if (mobj->flags & MF_BOXICON)
@@ -6308,7 +6352,9 @@ void P_SceneryThinker(mobj_t *mobj)
 
 	// always do the gravity bit now, that's simpler
 	// BUT CheckPosition only if wasn't done before.
-	if (!(mobj->eflags & MFE_ONGROUND) || (mobj->z != mobj->floorz) || mobj->momz)
+	if (P_StaticSpikeIsIdle(mobj))
+		;
+	else if (!(mobj->eflags & MFE_ONGROUND) || (mobj->z != mobj->floorz) || mobj->momz)
 	{
 		mobj_t *onmo;
 		onmo = P_CheckOnmobj(mobj);
@@ -7849,6 +7895,10 @@ ML_NOCLIMB : Direction not controllable
 			mobj->flags |= MF_SOLID;
 			P_SetThingPosition(mobj);
 		}
+		// Otherwise they're decoration: outside the blockmap nothing can
+		// touch them, and they never move, so skip their thinker entirely.
+		else
+			mobj->flags |= MF_NOTHINK;
 	}
 
 	//count 10 ring boxes into the number of rings equation too.

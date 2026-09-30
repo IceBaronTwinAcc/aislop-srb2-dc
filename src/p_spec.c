@@ -4324,6 +4324,46 @@ void P_UpdateSpecials(void)
   * \todo Give this function a less confusing name.
   * \sa P_AddFakeFloor
   */
+// While P_SpawnSpecials builds a level's FOFs, P_AddFakeFloor looks for the
+// control sector's spike/friction/pusher thinkers through this list instead
+// of scanning every thinker. Thinkers are only appended (and never freed)
+// during setup, so the list is extended from the last thinker seen.
+static boolean fofscan_active = false;
+static thinker_t **fofscan_thinkers = NULL;
+static size_t fofscan_count = 0, fofscan_size = 0;
+static thinker_t *fofscan_last = NULL;
+
+static void P_UpdateFOFScanCache(void)
+{
+	thinker_t *th;
+
+	for (th = fofscan_last->next; th != &thinkercap; th = th->next)
+	{
+		fofscan_last = th;
+		if (th->function.acp1 != (actionf_p1)T_SpikeSector
+			&& th->function.acp1 != (actionf_p1)T_Friction
+			&& th->function.acp1 != (actionf_p1)T_Pusher)
+			continue;
+		if (fofscan_count == fofscan_size)
+		{
+			fofscan_size = fofscan_size ? fofscan_size * 2 : 64;
+			fofscan_thinkers = realloc(fofscan_thinkers, fofscan_size * sizeof (*fofscan_thinkers));
+			if (!fofscan_thinkers)
+				I_Error("P_UpdateFOFScanCache: out of memory");
+		}
+		fofscan_thinkers[fofscan_count++] = th;
+	}
+}
+
+static void P_SetFOFScanCache(boolean active)
+{
+	free(fofscan_thinkers);
+	fofscan_thinkers = NULL;
+	fofscan_count = fofscan_size = 0;
+	fofscan_last = &thinkercap;
+	fofscan_active = active;
+}
+
 static inline void P_AddFFloor(sector_t *sec, ffloor_t *ffloor)
 {
 	ffloor_t *rover;
@@ -4421,43 +4461,79 @@ static ffloor_t *P_AddFakeFloor(sector_t *sec, sector_t *sec2, line_t *master, f
 	ffloor->master = master;
 	ffloor->norender = INFTICS;
 
-	// scan the thinkers
-	// to see if this FOF should have spikeness
-	for (th = thinkercap.next; th != &thinkercap; th = th->next)
+	if (fofscan_active)
 	{
-		if (th->function.acp1 != (actionf_p1)T_SpikeSector)
-			continue;
+		// Same thinkers, same order as the scans below, without walking
+		// the whole list three times for each of a level's FOFs.
+		size_t n;
 
-		lst = (levelspecthink_t *)th;
-
-		if (lst->sector == sec2)
-			P_AddSpikeThinker(sec, (INT32)(sec2-sectors));
+		P_UpdateFOFScanCache();
+		for (n = 0; n < fofscan_count; n++)
+		{
+			th = fofscan_thinkers[n];
+			if (th->function.acp1 == (actionf_p1)T_SpikeSector
+				&& ((levelspecthink_t *)th)->sector == sec2)
+				P_AddSpikeThinker(sec, (INT32)(sec2-sectors));
+		}
+		for (n = 0; n < fofscan_count; n++)
+		{
+			th = fofscan_thinkers[n];
+			if (th->function.acp1 != (actionf_p1)T_Friction)
+				continue;
+			f = (friction_t *)th;
+			if (&sectors[f->affectee] == sec2)
+				Add_Friction(f->friction, f->movefactor, (INT32)(sec-sectors), f->affectee);
+		}
+		for (n = 0; n < fofscan_count; n++)
+		{
+			th = fofscan_thinkers[n];
+			if (th->function.acp1 != (actionf_p1)T_Pusher)
+				continue;
+			p = (pusher_t *)th;
+			if (&sectors[p->affectee] == sec2)
+				Add_Pusher(p->type, p->x_mag<<FRACBITS, p->y_mag<<FRACBITS, p->source, (INT32)(sec-sectors), p->affectee, p->exclusive, p->slider);
+		}
 	}
-
-	// scan the thinkers
-	// to see if this FOF should have friction
-	for (th = thinkercap.next; th != &thinkercap; th = th->next)
+	else
 	{
-		if (th->function.acp1 != (actionf_p1)T_Friction)
-			continue;
+		// scan the thinkers
+		// to see if this FOF should have spikeness
+		for (th = thinkercap.next; th != &thinkercap; th = th->next)
+		{
+			if (th->function.acp1 != (actionf_p1)T_SpikeSector)
+				continue;
 
-		f = (friction_t *)th;
+			lst = (levelspecthink_t *)th;
 
-		if (&sectors[f->affectee] == sec2)
-			Add_Friction(f->friction, f->movefactor, (INT32)(sec-sectors), f->affectee);
-	}
+			if (lst->sector == sec2)
+				P_AddSpikeThinker(sec, (INT32)(sec2-sectors));
+		}
 
-	// scan the thinkers
-	// to see if this FOF should have wind/current/pusher
-	for (th = thinkercap.next; th != &thinkercap; th = th->next)
-	{
-		if (th->function.acp1 != (actionf_p1)T_Pusher)
-			continue;
+		// scan the thinkers
+		// to see if this FOF should have friction
+		for (th = thinkercap.next; th != &thinkercap; th = th->next)
+		{
+			if (th->function.acp1 != (actionf_p1)T_Friction)
+				continue;
 
-		p = (pusher_t *)th;
+			f = (friction_t *)th;
 
-		if (&sectors[p->affectee] == sec2)
-			Add_Pusher(p->type, p->x_mag<<FRACBITS, p->y_mag<<FRACBITS, p->source, (INT32)(sec-sectors), p->affectee, p->exclusive, p->slider);
+			if (&sectors[f->affectee] == sec2)
+				Add_Friction(f->friction, f->movefactor, (INT32)(sec-sectors), f->affectee);
+		}
+
+		// scan the thinkers
+		// to see if this FOF should have wind/current/pusher
+		for (th = thinkercap.next; th != &thinkercap; th = th->next)
+		{
+			if (th->function.acp1 != (actionf_p1)T_Pusher)
+				continue;
+
+			p = (pusher_t *)th;
+
+			if (&sectors[p->affectee] == sec2)
+				Add_Pusher(p->type, p->x_mag<<FRACBITS, p->y_mag<<FRACBITS, p->source, (INT32)(sec-sectors), p->affectee, p->exclusive, p->slider);
+		}
 	}
 
 	if (flags & FF_TRANSLUCENT)
@@ -5064,6 +5140,7 @@ void P_SpawnSpecials(INT32 fromnetsave)
 		}
 	}
 
+	P_SetFOFScanCache(true);
 	// Init line EFFECTs
 	for (i = 0; i < numlines; i++)
 	{
@@ -5912,6 +5989,8 @@ void P_SpawnSpecials(INT32 fromnetsave)
 				break;
 		}
 	}
+
+	P_SetFOFScanCache(false);
 
 #ifdef POLYOBJECTS
 	// haleyjd 02/20/06: spawn polyobjects

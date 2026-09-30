@@ -671,14 +671,30 @@ void R_Init(void)
 //
 // R_PointInSubsector
 //
+// Movement code often locates the same point several times per thinker
+// (P_TryMove, P_SetThingPosition, P_CheckPosition), and each BSP descent
+// is a chain of cache misses on SH4. Remember the most recent answer.
+static fixed_t pis_x, pis_y;
+static subsector_t *pis_ss;
+
+void R_ClearPointInSubsectorCache(void)
+{
+	pis_ss = NULL;
+}
+
 subsector_t *R_PointInSubsector(fixed_t x, fixed_t y)
 {
 	size_t nodenum = numnodes-1;
 
+	if (pis_ss && x == pis_x && y == pis_y)
+		return pis_ss;
+
 	while (!(nodenum & NF_SUBSECTOR))
 		nodenum = nodes[nodenum].children[R_PointOnSide(x, y, nodes+nodenum)];
 
-	return &subsectors[nodenum & ~NF_SUBSECTOR];
+	pis_x = x;
+	pis_y = y;
+	return pis_ss = &subsectors[nodenum & ~NF_SUBSECTOR];
 }
 
 //

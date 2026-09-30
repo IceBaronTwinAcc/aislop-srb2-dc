@@ -115,6 +115,7 @@ void W_ReadLump(lumpnum_t lump, void *dest);
 
 void *W_CacheLumpNumPwad(UINT16 wad, UINT16 lump, INT32 tag);
 void *W_CacheLumpNum(lumpnum_t lump, INT32 tag);
+void W_PrefetchLumps(lumpnum_t *lumps, size_t count);
 void *W_CacheLumpNumForce(lumpnum_t lumpnum, INT32 tag);
 
 boolean W_IsLumpCached(lumpnum_t lump, void *ptr);

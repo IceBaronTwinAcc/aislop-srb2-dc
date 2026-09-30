@@ -4657,6 +4657,8 @@ static void HWR_ProjectSprite(mobj_t *thing)
 	}
 
 
+	R_EnsureSpriteCachedInfo(lumpoff);
+
 	// calculate edges of the shape
 	tx -= FIXED_TO_FLOAT(spritecachedinfo[lumpoff].offset);
 
@@ -4778,6 +4780,8 @@ static void HWR_ProjectPrecipitationSprite(precipmobj_t *thing)
 	// use single rotation for all views
 	lumpoff = sprframe->lumpid[0];
 	flip = (boolean)sprframe->flip[0];
+
+	R_EnsureSpriteCachedInfo(lumpoff);
 
 	// calculate edges of the shape
 	tx -= FIXED_TO_FLOAT(spritecachedinfo[lumpoff].offset);

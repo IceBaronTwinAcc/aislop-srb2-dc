@@ -292,10 +292,115 @@ void ST_UnloadGraphics(void)
 	Z_FreeTags(PU_HUDGFX, PU_HUDGFX);
 }
 
+static const struct
+{
+	patch_t **patch;
+	const char *name;
+} st_hudgraphics[] =
+{
+	{&sborings, "SBORINGS"},
+	{&sboscore, "SBOSCORE"},
+	{&sboover, "SBOOVER"},
+	{&timeover, "TIMEOVER"},
+	{&stlivex, "STLIVEX"},
+	{&rrings, "RRINGS"},
+	{&sbotime, "SBOTIME"},
+	{&sbocolon, "SBOCOLON"},
+	{&getall, "GETALL"},
+	{&timeup, "TIMEUP"},
+	{&homing1, "HOMING1"},
+	{&homing2, "HOMING2"},
+	{&homing3, "HOMING3"},
+	{&homing4, "HOMING4"},
+	{&homing5, "HOMING5"},
+	{&homing6, "HOMING6"},
+	{&race1, "RACE1"},
+	{&race2, "RACE2"},
+	{&race3, "RACE3"},
+	{&racego, "RACEGO"},
+	{&supersonic, "SUPERICO"},
+	{&nightslink, "NGHTLINK"},
+	{&count5, "DRWNF0"},
+	{&count4, "DRWNE0"},
+	{&count3, "DRWND0"},
+	{&count2, "DRWNC0"},
+	{&count1, "DRWNB0"},
+	{&count0, "DRWNA0"},
+	{&curweapon, "CURWEAP"},
+	{&normring, "RINGIND"},
+	{&bouncering, "BNCEIND"},
+	{&autoring, "AUTOIND"},
+	{&explosionring, "BOMBIND"},
+	{&scatterring, "SCATIND"},
+	{&grenadering, "GRENIND"},
+	{&railring, "RAILIND"},
+	{&jumpshield, "WHTVB0"},
+	{&forceshield, "BLTVB0"},
+	{&ringshield, "YLTVB0"},
+	{&watershield, "GRTVB0"},
+	{&bombshield, "BKTVB0"},
+	{&invincibility, "PINVB0"},
+	{&sneakers, "SHTVB0"},
+	{&gravboots, "GBTVB0"},
+	{&tagico, "TAGICO"},
+	{&rflagico, "RFLAGICO"},
+	{&bflagico, "BFLAGICO"},
+	{&rmatcico, "RMATCICO"},
+	{&bmatcico, "BMATCICO"},
+	{&gotrflag, "GOTRFLAG"},
+	{&gotbflag, "GOTBFLAG"},
+	{&nonicon, "NONICON"},
+	{&bluestat, "BLUESTAT"},
+	{&byelstat, "BYELSTAT"},
+	{&orngstat, "ORNGSTAT"},
+	{&redstat, "REDSTAT"},
+	{&yelstat, "YELSTAT"},
+	{&nbracket, "NBRACKET"},
+	{&minicaps, "MINICAPS"},
+	{&minus, "STTMINUS"},
+	{&nhud[0], "NHUD1"},
+	{&nhud[1], "NHUD2"},
+	{&nhud[2], "NHUD3"},
+	{&nhud[3], "NHUD4"},
+	{&nhud[4], "NHUD5"},
+	{&nhud[5], "NHUD6"},
+	{&nhud[6], "NHUD7"},
+	{&nhud[7], "NHUD8"},
+	{&nhud[8], "NHUD9"},
+	{&nhud[9], "NHUD10"},
+	{&nhud[10], "NHUD11"},
+	{&nhud[11], "NHUD12"},
+	{&narrow[0], "NARROW1"},
+	{&narrow[1], "NARROW2"},
+	{&narrow[2], "NARROW3"},
+	{&narrow[3], "NARROW4"},
+	{&narrow[4], "NARROW5"},
+	{&narrow[5], "NARROW6"},
+	{&narrow[6], "NARROW7"},
+	{&narrow[7], "NARROW8"},
+	{&narrow[8], "NARROW9"},
+};
+
 void ST_LoadGraphics(void)
 {
 	INT32 i;
 	char buffer[9];
+	lumpnum_t prefetch[1 + 20 + sizeof (st_hudgraphics) / sizeof (*st_hudgraphics)];
+	size_t numprefetch = 0;
+
+	// Read everything in disc order first so the loads below hit the lump
+	// cache instead of seeking back and forth across the WAD.
+	prefetch[numprefetch++] = W_CheckNumForName("GFZFLR01");
+	for (i = 0; i < 10; i++)
+	{
+		sprintf(buffer, "STTNUM%d", i);
+		prefetch[numprefetch++] = W_CheckNumForName(buffer);
+		sprintf(buffer, "NGTNUM%d", i);
+		prefetch[numprefetch++] = W_CheckNumForName(buffer);
+	}
+	for (i = 0; i < (INT32)(sizeof (st_hudgraphics) / sizeof (*st_hudgraphics)); i++)
+		prefetch[numprefetch++] = W_CheckNumForName(st_hudgraphics[i].name);
+	W_PrefetchLumps(prefetch, numprefetch);
 
 	// SRB2 border patch
 	st_borderpatchnum = W_GetNumForName("GFZFLR01");
@@ -310,101 +415,9 @@ void ST_LoadGraphics(void)
 		nightsnum[i] = (patch_t *) W_CachePatchName(buffer, PU_HUDGFX);
 	}
 
-	// the original Doom uses 'STF' as base name for all face graphics
-	// Graue 04-08-2004: face/name graphics are now indexed by skins
-	//                   but load them in R_AddSkins, that gets called
-	//                   first anyway
-	// cache the status bar overlay icons (fullscreen mode)
-	sborings = W_CachePatchName("SBORINGS", PU_HUDGFX);
-	sboscore = W_CachePatchName("SBOSCORE", PU_HUDGFX);
-	sboover = W_CachePatchName("SBOOVER", PU_HUDGFX);
-	timeover = W_CachePatchName("TIMEOVER", PU_HUDGFX);
-	stlivex = W_CachePatchName("STLIVEX", PU_HUDGFX);
-	rrings = W_CachePatchName("RRINGS", PU_HUDGFX);
-	sbotime = W_CachePatchName("SBOTIME", PU_HUDGFX); // Time logo
-	sbocolon = W_CachePatchName("SBOCOLON", PU_HUDGFX); // Colon for time
-	getall = W_CachePatchName("GETALL", PU_HUDGFX); // Special Stage HUD
-	timeup = W_CachePatchName("TIMEUP", PU_HUDGFX); // Special Stage HUD
-	homing1	= W_CachePatchName("HOMING1", PU_HUDGFX); // Emerald hunt indicators
-	homing2	= W_CachePatchName("HOMING2", PU_HUDGFX); // Emerald hunt indicators
-	homing3	= W_CachePatchName("HOMING3", PU_HUDGFX); // Emerald hunt indicators
-	homing4	= W_CachePatchName("HOMING4", PU_HUDGFX); // Emerald hunt indicators
-	homing5	= W_CachePatchName("HOMING5", PU_HUDGFX); // Emerald hunt indicators
-	homing6	= W_CachePatchName("HOMING6", PU_HUDGFX); // Emerald hunt indicators
-	race1 = W_CachePatchName("RACE1", PU_HUDGFX);
-	race2 = W_CachePatchName("RACE2", PU_HUDGFX);
-	race3 = W_CachePatchName("RACE3", PU_HUDGFX);
-	racego = W_CachePatchName("RACEGO", PU_HUDGFX);
-	supersonic = W_CachePatchName("SUPERICO", PU_HUDGFX);
-	nightslink = W_CachePatchName("NGHTLINK", PU_HUDGFX);
-	count5 = W_CachePatchName("DRWNF0", PU_HUDGFX);
-	count4 = W_CachePatchName("DRWNE0", PU_HUDGFX);
-	count3 = W_CachePatchName("DRWND0", PU_HUDGFX);
-	count2 = W_CachePatchName("DRWNC0", PU_HUDGFX);
-	count1 = W_CachePatchName("DRWNB0", PU_HUDGFX);
-	count0 = W_CachePatchName("DRWNA0", PU_HUDGFX);
-
-	curweapon = W_CachePatchName("CURWEAP", PU_HUDGFX);
-	normring = W_CachePatchName("RINGIND", PU_HUDGFX);
-	bouncering = W_CachePatchName("BNCEIND", PU_HUDGFX);
-	autoring = W_CachePatchName("AUTOIND", PU_HUDGFX);
-	explosionring = W_CachePatchName("BOMBIND", PU_HUDGFX);
-	scatterring = W_CachePatchName("SCATIND", PU_HUDGFX);
-	grenadering = W_CachePatchName("GRENIND", PU_HUDGFX);
-	railring = W_CachePatchName("RAILIND", PU_HUDGFX);
-	jumpshield = W_CachePatchName("WHTVB0", PU_HUDGFX);
-	forceshield = W_CachePatchName("BLTVB0", PU_HUDGFX);
-	ringshield = W_CachePatchName("YLTVB0", PU_HUDGFX);
-	watershield = W_CachePatchName("GRTVB0", PU_HUDGFX);
-	bombshield = W_CachePatchName("BKTVB0", PU_HUDGFX);
-	invincibility = W_CachePatchName("PINVB0", PU_HUDGFX);
-	sneakers = W_CachePatchName("SHTVB0", PU_HUDGFX);
-	gravboots = W_CachePatchName("GBTVB0", PU_HUDGFX);
-
-	tagico = W_CachePatchName("TAGICO", PU_HUDGFX);
-	rflagico = W_CachePatchName("RFLAGICO", PU_HUDGFX);
-	bflagico = W_CachePatchName("BFLAGICO", PU_HUDGFX);
-	rmatcico = W_CachePatchName("RMATCICO", PU_HUDGFX);
-	bmatcico = W_CachePatchName("BMATCICO", PU_HUDGFX);
-	gotrflag = W_CachePatchName("GOTRFLAG", PU_HUDGFX);
-	gotbflag = W_CachePatchName("GOTBFLAG", PU_HUDGFX);
-	nonicon = W_CachePatchName("NONICON", PU_HUDGFX);
-
-	// NiGHTS HUD things
-	bluestat = W_CachePatchName("BLUESTAT", PU_HUDGFX);
-	byelstat = W_CachePatchName("BYELSTAT", PU_HUDGFX);
-	orngstat = W_CachePatchName("ORNGSTAT", PU_HUDGFX);
-	redstat = W_CachePatchName("REDSTAT", PU_HUDGFX);
-	yelstat = W_CachePatchName("YELSTAT", PU_HUDGFX);
-	nbracket = W_CachePatchName("NBRACKET", PU_HUDGFX);
-	nhud[0] = W_CachePatchName("NHUD1", PU_HUDGFX);
-	nhud[1] = W_CachePatchName("NHUD2", PU_HUDGFX);
-	nhud[2] = W_CachePatchName("NHUD3", PU_HUDGFX);
-	nhud[3] = W_CachePatchName("NHUD4", PU_HUDGFX);
-	nhud[4] = W_CachePatchName("NHUD5", PU_HUDGFX);
-	nhud[5] = W_CachePatchName("NHUD6", PU_HUDGFX);
-	nhud[6] = W_CachePatchName("NHUD7", PU_HUDGFX);
-	nhud[7] = W_CachePatchName("NHUD8", PU_HUDGFX);
-	nhud[8] = W_CachePatchName("NHUD9", PU_HUDGFX);
-	nhud[9] = W_CachePatchName("NHUD10", PU_HUDGFX);
-	nhud[10] = W_CachePatchName("NHUD11", PU_HUDGFX);
-	nhud[11] = W_CachePatchName("NHUD12", PU_HUDGFX);
-	minicaps = W_CachePatchName("MINICAPS", PU_HUDGFX);
-
-	narrow[0] = W_CachePatchName("NARROW1", PU_HUDGFX);
-	narrow[1] = W_CachePatchName("NARROW2", PU_HUDGFX);
-	narrow[2] = W_CachePatchName("NARROW3", PU_HUDGFX);
-	narrow[3] = W_CachePatchName("NARROW4", PU_HUDGFX);
-	narrow[4] = W_CachePatchName("NARROW5", PU_HUDGFX);
-	narrow[5] = W_CachePatchName("NARROW6", PU_HUDGFX);
-	narrow[6] = W_CachePatchName("NARROW7", PU_HUDGFX);
-	narrow[7] = W_CachePatchName("NARROW8", PU_HUDGFX);
-
-	// non-animated version
-	narrow[8] = W_CachePatchName("NARROW9", PU_HUDGFX);
-
-	// minus for negative numbers
-	minus = (patch_t *)W_CachePatchName("STTMINUS", PU_HUDGFX);
+	// status bar overlay icons, NiGHTS HUD, weapon rings and minus sign
+	for (i = 0; i < (INT32)(sizeof (st_hudgraphics) / sizeof (*st_hudgraphics)); i++)
+		*st_hudgraphics[i].patch = W_CachePatchName(st_hudgraphics[i].name, PU_HUDGFX);
 }
 
 // made separate so that skins code can reload custom face graphics

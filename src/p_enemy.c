@@ -626,15 +626,16 @@ boolean P_LookForPlayers(mobj_t *actor, boolean allaround, boolean tracer, fixed
 		if (!player->mo)
 			continue;
 
-		if (!P_CheckSight(actor, player->mo))
-			continue; // out of sight
-
 		if ((netgame || multiplayer) && player->spectator)
 			continue;
 
+		// Cheap distance test before the expensive sight trace.
 		if (dist > 0
 			&& P_AproxDistance(P_AproxDistance(player->mo->x - actor->x, player->mo->y - actor->y), player->mo->z - actor->z) > dist)
 			continue; // Too far away
+
+		if (!P_CheckSight(actor, player->mo))
+			continue; // out of sight
 
 		if (!allaround)
 		{
@@ -2695,6 +2696,7 @@ void A_BunnyHop(mobj_t *actor)
 //
 void A_BubbleSpawn(mobj_t *actor)
 {
+	INT32 i;
 	UINT8 prandom;
 	mobj_t *bubble = NULL;
 	if (!(actor->eflags & MFE_UNDERWATER))
@@ -2705,6 +2707,17 @@ void A_BubbleSpawn(mobj_t *actor)
 	}
 
 	actor->flags2 &= ~MF2_DONTDRAW;
+
+	// Don't spawn bubbles unless a player is relatively close by; bubbles
+	// nobody can see still cost a full scenery thinker each (from SRB2 2.1).
+	for (i = 0; i < MAXPLAYERS; ++i)
+		if (playeringame[i] && players[i].mo
+			&& P_AproxDistance(actor->x - players[i].mo->x,
+				actor->y - players[i].mo->y) < (1024<<FRACBITS))
+			break;
+	if (i == MAXPLAYERS)
+		return;
+
 	prandom = P_Random();
 
 	if (leveltime % (3*TICRATE) < 8)

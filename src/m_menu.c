@@ -6819,11 +6819,11 @@ static void M_DrawGameStats(void)
 		V_DrawString(ecks + 16, 160, 0, "COMPLETED!");
 	else
 	{
-// Don't show the act so people know it saves per-zone.
-//	if (savegameinfo[saveSlotSelected].actnum == 0)
-		V_DrawString(ecks + 16, 160, 0, va("%s", savegameinfo[saveSlotSelected].levelname));
-//	else
-//		V_DrawString(ecks + 16, 160, 0, va("%s %d", savegameinfo[saveSlotSelected].levelname, savegameinfo[saveSlotSelected].actnum));
+		// Progress is saved at the start of every act, so show which one.
+		if (savegameinfo[saveSlotSelected].actnum == 0)
+			V_DrawString(ecks + 16, 160, 0, va("%s", savegameinfo[saveSlotSelected].levelname));
+		else
+			V_DrawString(ecks + 16, 160, 0, va("%s %d", savegameinfo[saveSlotSelected].levelname, savegameinfo[saveSlotSelected].actnum));
 	}
 
 	V_DrawScaledPatch(ecks + 16, 168, 0, W_CachePatchName("CHAOS1", PU_CACHE));
@@ -7168,6 +7168,17 @@ void M_QuitResponse(INT32 ch)
 		return;
 	if (!(netgame || cv_debug))
 	{
+#ifdef _arch_dreamcast
+		// Large levels leave too little RAM/VRAM to build the full-screen
+		// quit graphic, which then never appears. The level is never drawn
+		// again, so drop its graphics caches first.
+#ifdef HWRENDER
+		if (rendermode == render_opengl)
+			HWR_FreeTextureCache();
+#endif
+		Z_FreeTags(PU_PURGELEVEL, PU_PURGELEVEL);
+		Z_FreeTags(PU_CACHE, PU_CACHE);
+#endif
 		if (quitsounds2[(gametic>>2)&7]) S_StartSound(NULL, quitsounds2[(gametic>>2)&7]); // Use quitsounds2, not quitsounds Tails 11-09-99
 
 		//added : 12-02-98: do that instead of I_WaitVbl which does not work

@@ -59,6 +59,19 @@ int	snprintf(char *str, size_t n, const char *fmt, ...);
 #endif
 
 #ifdef _arch_dreamcast
+#include <kos/fs.h>
+#include <malloc.h>
+// stdio refills 1KB at a time and KOS's ISO9660 driver only uses multi-sector
+// DMA for sector-aligned reads into 32-byte-aligned memory, so lump reads were
+// one slow GD-ROM command per sector. Lumps are instead read through this
+// aligned, sector-aligned read-ahead buffer; every read seeks explicitly, so
+// the FILE's own buffer is never used.
+#define WAD_READBUF_SIZE (16 * 2048)
+static UINT8 *wad_readbuf = NULL;
+static FILE *wad_readbuf_handle = NULL;
+static size_t wad_readbuf_pos, wad_readbuf_len;
+static size_t W_DCReadAt(FILE *handle, void *dest, size_t size, size_t pos);
+
 /* Dreamcast is little-endian, and WAD files are stored little-endian.
    Force LONG/SHORT to be no-ops here so we don't byte-swap headers. */
 #undef LONG
@@ -121,6 +134,48 @@ static void W_ClearLumpNameCache(void)
 {
 	memset(lumpnamecache, 0, sizeof (lumpnamecache));
 }
+
+// Per-WAD lump name hash: WADNAMEHASH_SIZE bucket heads followed by one
+// next-link per lump. Chains are in ascending lump order so lookups return
+// the same lump as a forward linear scan.
+#define WADNAMEHASH_SIZE 1024
+#define WADNAMEHASH_END 0xFFFF
+static UINT16 *wadnamehash[MAX_WADFILES];
+
+static UINT32 W_LumpNameHash(const char *name8)
+{
+	UINT32 hash = 2166136261u;
+	size_t i;
+
+	for (i = 0; i < 8; i++)
+		hash = (hash ^ (UINT8)name8[i]) * 16777619u;
+	return hash & (WADNAMEHASH_SIZE - 1);
+}
+
+static void W_BuildNameHash(UINT16 wad)
+{
+	wadfile_t *wadfile = wadfiles[wad];
+	UINT16 *table;
+	INT32 i;
+
+	table = Z_Malloc((WADNAMEHASH_SIZE + wadfile->numlumps) * sizeof (*table), PU_STATIC, NULL);
+	for (i = 0; i < WADNAMEHASH_SIZE; i++)
+		table[i] = WADNAMEHASH_END;
+	for (i = wadfile->numlumps - 1; i >= 0; i--)
+	{
+		UINT32 bucket = W_LumpNameHash(wadfile->lumpinfo[i].name);
+		table[WADNAMEHASH_SIZE + i] = table[bucket];
+		table[bucket] = (UINT16)i;
+	}
+	wadnamehash[wad] = table;
+}
+
+static void W_FreeNameHash(UINT16 wad)
+{
+	if (wadnamehash[wad])
+		Z_Free(wadnamehash[wad]);
+	wadnamehash[wad] = NULL;
+}
 wadfile_t *wadfiles[MAX_WADFILES]; // 0 to numwadfiles-1 are valid
 
 // W_Shutdown
@@ -130,6 +185,9 @@ wadfile_t *wadfiles[MAX_WADFILES]; // 0 to numwadfiles-1 are valid
 // being ejected
 void W_Shutdown(void)
 {
+#ifdef _arch_dreamcast
+	wad_readbuf_handle = NULL;
+#endif
 	while (numwadfiles--)
 		fclose(wadfiles[numwadfiles]->handle);
 }
@@ -339,8 +397,14 @@ UINT16 W_LoadWadFile(const char *filename)
 		// read wad file directory
 		i = header.numlumps * sizeof (*fileinfo);
 		fileinfov = fileinfo = malloc(i);
+#ifdef _arch_dreamcast
+		// A new FILE may reuse a closed WAD's address; drop stale read-ahead.
+		wad_readbuf_handle = NULL;
+		if (W_DCReadAt(handle, fileinfo, i, header.infotableofs) != i)
+#else
 		if (fseek(handle, header.infotableofs, SEEK_SET) == -1
 			|| fread(fileinfo, 1, i, handle) < i)
+#endif
 		{
 			CONS_Printf("%s wadfile directory is corrupt; maybe %s\n", filename, strerror(ferror(handle)));
 			free(fileinfov);
@@ -423,6 +487,7 @@ UINT16 W_LoadWadFile(const char *filename)
 	//
 	CONS_Printf("Added file %s (%u lumps)\n", filename, numlumps);
 	wadfiles[numwadfiles] = wadfile;
+	W_BuildNameHash(numwadfiles);
 	W_LoadDehackedLumps(numwadfiles);
 
 	numwadfiles++;
@@ -444,6 +509,7 @@ void W_UnloadWadFile(UINT16 num)
 		CONS_Printf("Removing WAD %s...\n", wadfiles[num]->filename);
 
 	DEH_UnloadDehackedWad(num);
+	W_FreeNameHash(num);
 	wadfiles[num] = NULL;
 	lumpcache = delwad->lumpcache;
 	numwadfiles--;
@@ -465,6 +531,9 @@ void W_UnloadWadFile(UINT16 num)
 			Z_ChangeTag(lumpcache[i], PU_PURGELEVEL);
 	}
 	Z_Free(lumpcache);
+#ifdef _arch_dreamcast
+	wad_readbuf_handle = NULL;
+#endif
 	fclose(delwad->handle);
 	Z_Free(delwad->filename);
 	Z_Free(delwad);
@@ -558,6 +627,18 @@ UINT16 W_CheckNumForNamePwad(const char *name, UINT16 wad, UINT16 startlump)
 	// start at 'startlump', useful parameter when there are multiple
 	//                       resources with the same name
 	//
+	if (wadnamehash[wad])
+	{
+		const UINT16 *table = wadnamehash[wad];
+		lumpinfo_t *lumpinfo = wadfiles[wad]->lumpinfo;
+
+		for (i = table[W_LumpNameHash(uname)]; i != WADNAMEHASH_END;
+			i = table[WADNAMEHASH_SIZE + i])
+			if (i >= startlump && memcmp(lumpinfo[i].name,uname,8) == 0)
+				return i;
+		return INT16_MAX;
+	}
+
 	if (startlump < wadfiles[wad]->numlumps)
 	{
 		lumpinfo_t *lump_p = wadfiles[wad]->lumpinfo + startlump;
@@ -667,6 +748,53 @@ size_t W_LumpLength(lumpnum_t lumpnum)
   * \return Number of bytes read (should equal size).
   * \sa W_ReadLumpHeader
   */
+#ifdef _arch_dreamcast
+// Reads through the sector-aligned read-ahead buffer so the ISO9660 driver can
+// DMA whole GD-ROM sectors. Returns (size_t)-1 if the fast path is unavailable.
+static size_t W_DCReadAt(FILE *handle, void *dest, size_t size, size_t pos)
+{
+	file_t fd = (file_t)fileno(handle);
+	size_t bytesread = 0;
+
+	if (!wad_readbuf)
+		wad_readbuf = memalign(32, WAD_READBUF_SIZE);
+	if (!wad_readbuf || fd < 0)
+		return (size_t)-1;
+
+	while (bytesread < size)
+	{
+		size_t take;
+
+		if (wad_readbuf_handle != handle || pos < wad_readbuf_pos
+			|| pos >= wad_readbuf_pos + wad_readbuf_len)
+		{
+			size_t sector_pos = pos & ~(size_t)2047;
+			ssize_t got;
+
+			// Always fill the whole buffer: a GD-ROM command costs
+			// far more than the extra sectors, and the lumps read
+			// next (sprite frames, patches) usually sit right after.
+			wad_readbuf_handle = NULL;
+			if (fs_seek(fd, (off_t)sector_pos, SEEK_SET) < 0)
+				break;
+			got = fs_read(fd, wad_readbuf, WAD_READBUF_SIZE);
+			if (got <= (ssize_t)(pos - sector_pos))
+				break;
+			wad_readbuf_handle = handle;
+			wad_readbuf_pos = sector_pos;
+			wad_readbuf_len = (size_t)got;
+		}
+		take = wad_readbuf_pos + wad_readbuf_len - pos;
+		if (take > size - bytesread)
+			take = size - bytesread;
+		M_Memcpy((UINT8 *)dest + bytesread, wad_readbuf + (pos - wad_readbuf_pos), take);
+		bytesread += take;
+		pos += take;
+	}
+	return bytesread;
+}
+#endif
+
 static size_t W_RawReadLumpHeader(UINT16 wad, UINT16 lump, void *dest, size_t size, size_t offset)
 {
 	size_t bytesread;
@@ -676,6 +804,12 @@ static size_t W_RawReadLumpHeader(UINT16 wad, UINT16 lump, void *dest, size_t si
 	l = wadfiles[wad]->lumpinfo + lump;
 
 	handle = wadfiles[wad]->handle;
+
+#ifdef _arch_dreamcast
+	bytesread = W_DCReadAt(handle, dest, size, l->position + offset);
+	if (bytesread != (size_t)-1)
+		return bytesread;
+#endif
 
 	fseek(handle, (long)(l->position + offset), SEEK_SET);
 	bytesread = fread(dest, 1, size, handle);
@@ -820,6 +954,35 @@ void *W_CacheLumpNum(lumpnum_t lumpnum, INT32 tag)
 {
 
 	return W_CacheLumpNumPwad(WADFILENUM(lumpnum),LUMPNUM(lumpnum),tag);
+}
+
+static int W_ComparePrefetchLumps(const void *a, const void *b)
+{
+	lumpnum_t la = *(const lumpnum_t *)a, lb = *(const lumpnum_t *)b;
+	UINT16 wa = WADFILENUM(la), wb = WADFILENUM(lb);
+	unsigned long pa, pb;
+
+	if (wa != wb)
+		return wa < wb ? -1 : 1;
+	pa = wadfiles[wa]->lumpinfo[LUMPNUM(la)].position;
+	pb = wadfiles[wb]->lumpinfo[LUMPNUM(lb)].position;
+	return (pa > pb) - (pa < pb);
+}
+
+/** Caches a set of lumps (PU_CACHE) in file order, so later cache calls for
+  * them in any order don't seek back and forth. The array is sorted in place;
+  * LUMPERROR and invalid entries are skipped.
+  */
+void W_PrefetchLumps(lumpnum_t *lumps, size_t count)
+{
+	size_t i, n = 0;
+
+	for (i = 0; i < count; i++)
+		if (lumps[i] != LUMPERROR && TestValidLump(WADFILENUM(lumps[i]), LUMPNUM(lumps[i])))
+			lumps[n++] = lumps[i];
+	qsort(lumps, n, sizeof (*lumps), W_ComparePrefetchLumps);
+	for (i = 0; i < n; i++)
+		W_CacheLumpNum(lumps[i], PU_CACHE);
 }
 
 //

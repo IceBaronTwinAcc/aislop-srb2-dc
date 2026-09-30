@@ -351,7 +351,12 @@ static inline float P_SegLengthf(seg_t *seg)
 	dx = FIXED_TO_FLOAT(seg->v2->x - seg->v1->x);
 	dy = FIXED_TO_FLOAT(seg->v2->y - seg->v1->y);
 
+#ifdef _arch_dreamcast
+	// newlib's hypot is slow on the SH4; map deltas can't overflow a float square.
+	return sqrtf(dx*dx + dy*dy);
+#else
 	return (float)hypot(dx, dy);
+#endif
 }
 #endif
 
@@ -1728,24 +1733,31 @@ static void P_GroupLines(void)
 	}
 
 	// build line tables for each sector
+	// Filled in one pass over the lines (ascending line order per sector, as
+	// before) rather than scanning every line once per sector.
 	linebuffer = Z_Calloc(total * sizeof (*linebuffer), PU_LEVEL, NULL);
 	for (i = 0; i < numsectors; i++, sector++)
 	{
-		M_ClearBox(bbox);
 		sector->lines = linebuffer;
-		li = lines;
-		for (j = 0; j < numlines; j++, li++)
+		linebuffer += sector->linecount;
+		sector->linecount = 0;
+	}
+	for (i = 0, li = lines; i < numlines; i++, li++)
+	{
+		li->frontsector->lines[li->frontsector->linecount++] = li;
+		if (li->backsector && li->backsector != li->frontsector)
+			li->backsector->lines[li->backsector->linecount++] = li;
+	}
+
+	for (i = 0, sector = sectors; i < numsectors; i++, sector++)
+	{
+		M_ClearBox(bbox);
+		for (j = 0; j < sector->linecount; j++)
 		{
-			if (li->frontsector == sector || li->backsector == sector)
-			{
-				*linebuffer = li;
-				linebuffer++;
-				M_AddToBox(bbox, li->v1->x, li->v1->y);
-				M_AddToBox(bbox, li->v2->x, li->v2->y);
-			}
+			li = sector->lines[j];
+			M_AddToBox(bbox, li->v1->x, li->v1->y);
+			M_AddToBox(bbox, li->v2->x, li->v2->y);
 		}
-		if ((size_t)(linebuffer - sector->lines) != sector->linecount)
-			CorruptMapError("P_GroupLines: miscounted");
 
 		// set the degenmobj_t to the middle of the bounding box
 		sector->soundorg.x = (((bbox[BOXRIGHT]>>FRACBITS) + (bbox[BOXLEFT]>>FRACBITS))/2)<<FRACBITS;
@@ -1931,6 +1943,7 @@ void P_LoadThingsOnly(void)
 	P_SpawnSecretItems(true);
 }
 
+#ifndef NONET
 /** Compute MD5 message digest for bytes read from memory source
   *
   * The resulting message digest number will be written into the 16 bytes
@@ -1995,6 +2008,7 @@ static void P_MakeMapMD5(lumpnum_t maplumpnum, void *dest)
 
 	M_Memcpy(dest, &resmd5, 16);
 }
+#endif
 
 /** Loads a level from a lump or external wad.
   *
@@ -2195,7 +2209,12 @@ noscript:
 	else
 		globallevelskynum = levelskynum = mapheaderinfo[gamemap-1].skynum;
 
+#ifdef NONET
+	// Only netgame server info uses the hash; skip re-reading four lumps.
+	memset(mapmd5, 0, sizeof (mapmd5));
+#else
 	P_MakeMapMD5(lastloadedmaplumpnum, &mapmd5);
+#endif
 
 	// note: most of this ordering is important
 	loadedbm = P_LoadBlockMap(lastloadedmaplumpnum + ML_BLOCKMAP);
@@ -2214,6 +2233,7 @@ noscript:
 	P_LoadLineDefs2();
 	P_LoadSubsectors(lastloadedmaplumpnum + ML_SSECTORS);
 	P_LoadNodes(lastloadedmaplumpnum + ML_NODES);
+	R_ClearPointInSubsectorCache();
 	P_LoadSegs(lastloadedmaplumpnum + ML_SEGS);
 #ifdef _arch_dreamcast
 	// REJECT only short-cuts P_CheckSight, and grows with the square of the
@@ -2425,8 +2445,8 @@ noscript:
 	if (!(netgame || multiplayer || demoplayback || demorecording || timeattacking || players[consoleplayer].lives <= 0)
 		&& (!modifiedgame || savemoddata) && cursaveslot != -1 && !ultimatemode
 		&& !mapheaderinfo[gamemap-1].hideinmenu
-		&& (!G_IsSpecialStage(gamemap)) && gamemap != lastmapsaved && (mapheaderinfo[gamemap-1].actnum < 2 || gamecomplete))
-		G_SaveGame((UINT32)cursaveslot);
+		&& (!G_IsSpecialStage(gamemap)) && gamemap != lastmapsaved)
+		G_SaveGame((UINT32)cursaveslot); // every act, so progress is kept after each level
 
 	if (savedata.lives > 0)
 	{

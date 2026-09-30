@@ -108,6 +108,7 @@ INT32 *texturetranslation;
 
 // needed for pre rendering
 sprcache_t *spritecachedinfo;
+lumpnum_t *spritecachedlump;
 
 lighttable_t *colormaps;
 
@@ -298,6 +299,8 @@ void R_FlushTextureCache(void)
 // R_InitTextures
 // Initializes the texture list with the textures from the world map.
 //
+static void R_ClearTextureNameHash(void);
+
 void R_LoadTextures(void)
 {
 	maptexture_t *mtexture;
@@ -313,6 +316,7 @@ void R_LoadTextures(void)
 	int j;
 
 	// free previous memory before numtextures change
+	R_ClearTextureNameHash();
 
 	for (i = 0; i < numtextures; i++)
 	{
@@ -515,6 +519,7 @@ static void R_InitSpriteLumps(void)
 	numspritelumps = 0;
 
 	spritecachedinfo = Z_Malloc(MAXSPRITELUMPS*sizeof(*spritecachedinfo), PU_STATIC, NULL);
+	spritecachedlump = Z_Malloc(MAXSPRITELUMPS*sizeof(*spritecachedlump), PU_STATIC, NULL);
 }
 
 //
@@ -1055,6 +1060,80 @@ void R_InitData(void)
 //
 // Check whether texture is available. Filter out NoTexture indicator.
 //
+// Level setup looks up three names per sidedef; a linear strncasecmp scan
+// of every texture made that the slowest part of loading a large map.
+// Hash on the same case-insensitive, up-to-8-character key; each chain is
+// kept in ascending texture order so the lowest matching index still wins.
+static INT32 *texnamehash_head = NULL, *texnamehash_next = NULL;
+static size_t texnamehash_count = 0;
+static texture_t **texnamehash_textures = NULL;
+
+#define TEXNAMEHASH_SIZE 1024
+
+static UINT32 R_TextureNameHash(const char *name)
+{
+	UINT32 hash = 0;
+	size_t i;
+
+	for (i = 0; i < 8 && name[i]; i++)
+		hash = hash * 31 + (UINT8)toupper((UINT8)name[i]);
+	return hash & (TEXNAMEHASH_SIZE - 1);
+}
+
+static void R_ClearTextureNameHash(void)
+{
+	free(texnamehash_head);
+	free(texnamehash_next);
+	texnamehash_head = texnamehash_next = NULL;
+	texnamehash_count = 0;
+	texnamehash_textures = NULL;
+}
+
+static INT32 R_LookupTextureName(const char *name)
+{
+	INT32 i;
+
+	if (texnamehash_textures != textures || texnamehash_count != numtextures)
+	{
+		INT32 *tail;
+
+		R_ClearTextureNameHash();
+		texnamehash_head = malloc(TEXNAMEHASH_SIZE * sizeof (*texnamehash_head));
+		texnamehash_next = malloc((numtextures ? numtextures : 1) * sizeof (*texnamehash_next));
+		tail = malloc(TEXNAMEHASH_SIZE * sizeof (*tail));
+		if (!texnamehash_head || !texnamehash_next || !tail)
+		{
+			free(tail);
+			R_ClearTextureNameHash();
+			for (i = 0; i < (INT32)numtextures; i++)
+				if (!strncasecmp(textures[i]->name, name, 8))
+					return i;
+			return -1;
+		}
+		for (i = 0; i < TEXNAMEHASH_SIZE; i++)
+			texnamehash_head[i] = tail[i] = -1;
+		for (i = 0; i < (INT32)numtextures; i++)
+		{
+			UINT32 h = R_TextureNameHash(textures[i]->name);
+
+			texnamehash_next[i] = -1;
+			if (tail[h] == -1)
+				texnamehash_head[h] = i;
+			else
+				texnamehash_next[tail[h]] = i;
+			tail[h] = i;
+		}
+		free(tail);
+		texnamehash_count = numtextures;
+		texnamehash_textures = textures;
+	}
+
+	for (i = texnamehash_head[R_TextureNameHash(name)]; i != -1; i = texnamehash_next[i])
+		if (!strncasecmp(textures[i]->name, name, 8))
+			return i;
+	return -1;
+}
+
 INT32 R_CheckTextureNumForName(const char *name, UINT16 sidenum)
 {
 	size_t i;
@@ -1063,9 +1142,11 @@ INT32 R_CheckTextureNumForName(const char *name, UINT16 sidenum)
 	if (name[0] == '-')
 		return 0;
 
-	for (i = 0; i < numtextures; i++)
-		if (!strncasecmp(textures[i]->name, name, 8))
-			return (INT32)i;
+	{
+		INT32 found = R_LookupTextureName(name);
+		if (found != -1)
+			return found;
+	}
 
 	// Ignore texture errors of colormaps and others in dedicated mode.
 	if (!dedicated && name[0] != '#')
@@ -1205,6 +1286,8 @@ void R_PrecacheLevel(void)
 			{
 				// see R_InitSprites for more about lumppat,lumpid
 				lump = sf->lumppat[k];
+				if (sf->lumpid[k] < numspritelumps)
+					R_EnsureSpriteCachedInfo(sf->lumpid[k]);
 				if (devparm)
 					spritememory += W_LumpLength(lump);
 				W_CachePatchNum(lump, PU_CACHE);

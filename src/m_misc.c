@@ -213,8 +213,14 @@ size_t FIL_ReadFile(char const *name, UINT8 **buffer)
 	size_t count, length;
 	UINT8 *buf;
 
+#ifdef _arch_dreamcast
+	// KOS resolves access() by opening the file, and VMU opens read the whole
+	// file over maple; fopen() alone already fails for missing files.
+	handle = fopen(name, "rb");
+#else
 	if (FIL_ReadFileOK(name))
 		handle = fopen(name, "rb");
+#endif
 
 	if (!handle)
 		return 0;

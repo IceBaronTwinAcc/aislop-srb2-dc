@@ -1051,7 +1051,11 @@ void HWR_PrecacheLevelTextures(void)
 					continue;
 				sf = &sprites[i].spriteframes[j];
 				for (k = 0; k < 8; k++)
+				{
+					if (sf->lumpid[k] < numspritelumps)
+						R_EnsureSpriteCachedInfo(sf->lumpid[k]);
 					HWR_PrecacheSpritePatch(sf->lumppat[k], NULL);
+				}
 			}
 		}
 #ifdef DC_RUNTIME_PROFILE
@@ -1100,7 +1104,11 @@ void HWR_PrecacheLevelTextures(void)
 						continue;
 					sf = &sprdef->spriteframes[skinprecacheframes[j]];
 					for (k = 0; k < 8; k++)
+					{
+						if (sf->lumpid[k] < numspritelumps)
+							R_EnsureSpriteCachedInfo(sf->lumpid[k]);
 						HWR_PrecacheSpritePatch(sf->lumppat[k], colormap);
+					}
 				}
 			}
 		}

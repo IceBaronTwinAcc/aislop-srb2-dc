@@ -27,6 +27,7 @@
 #include <dc/sound/sfxmgr.h>
 #include <kos/fs.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <stdio.h>
 #include <string.h>
 #endif
@@ -64,6 +65,62 @@ static void dc_build_sfx_path(char *out, size_t out_sz, const char *sfxname)
 	snprintf(out, out_sz, "./sfx/%s.wav", sfxname);
 }
 
+static UINT32 dc_read_le32(const UINT8 *p)
+{
+	return (UINT32)p[0] | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24);
+}
+
+// KOS snd_sfx_load() reads the sample data from an unaligned file offset,
+// which makes the ISO9660 driver fetch one GD-ROM sector at a time. Read the
+// whole file with a single aligned, sector-multiple DMA read instead and hand
+// it to snd_sfx_load_buf() once its RIFF chunks are known to fit.
+static sfxhnd_t dc_sfx_load(const char *path)
+{
+	sfxhnd_t h = SFXHND_INVALID;
+	file_t fd = fs_open(path, O_RDONLY);
+	size_t len, alloc, pos;
+	UINT8 *buf;
+
+	if (fd == FILEHND_INVALID)
+		return SFXHND_INVALID;
+	len = fs_total(fd);
+	alloc = (len + 2047) & ~(size_t)2047;
+	// Large ambient loops keep the streaming loader to avoid a second full copy.
+	buf = (len >= 12 && len <= 128*1024) ? memalign(32, alloc) : NULL;
+	if (!buf)
+	{
+		fs_close(fd);
+		return snd_sfx_load(path);
+	}
+	if ((size_t)fs_read(fd, buf, alloc) < len)
+		goto fallback;
+	fs_close(fd);
+	fd = FILEHND_INVALID;
+
+	if (memcmp(buf, "RIFF", 4) || memcmp(buf + 8, "WAVE", 4))
+		goto fallback;
+	for (pos = 12; pos + 8 <= len;)
+	{
+		UINT32 size = dc_read_le32(buf + pos + 4);
+
+		if (size > len - pos - 8)
+			break;
+		if (!memcmp(buf + pos, "data", 4))
+		{
+			h = snd_sfx_load_buf((char *)buf);
+			free(buf);
+			return h;
+		}
+		pos += 8 + size;
+	}
+
+fallback:
+	if (fd != FILEHND_INVALID)
+		fs_close(fd);
+	free(buf);
+	return snd_sfx_load(path);
+}
+
 #endif // _arch_dreamcast
 
 // --------------------------------------------------------------------------
@@ -87,7 +144,7 @@ void *I_GetSfx(sfxinfo_t *sfx)
 	char path[64];
 	dc_build_sfx_path(path, sizeof(path), sfx->name);
 
-	sfxhnd_t h = snd_sfx_load(path);
+	sfxhnd_t h = dc_sfx_load(path);
 	if (h == SFXHND_INVALID)
 	{
 		sfx->adpcm_missing = true;

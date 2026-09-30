@@ -3863,10 +3863,14 @@ mobj_t *P_CheckOnmobj(mobj_t *thing)
 {
 	subsector_t *newsubsec;
 	fixed_t x = thing->x, y = thing->y;
-	mobj_t oldmo = *thing;
+	mobj_t oldmo;
 
 	tmthing = thing;
 	tmflags = thing->flags;
+	// The NOCLIP exit below keeps the fake Z movement, so the snapshot used
+	// to undo it is only needed for other things (it's a large struct copy).
+	if (!(tmflags & MF_NOCLIP && tmthing->type != MT_GHOST))
+		oldmo = *thing;
 	P_FakeZMovement(tmthing);
 
 	tmx = x;
