@@ -702,8 +702,11 @@ static boolean P_LookForShield(mobj_t *actor)
 	// This runs for every ring every tic. Visit only in-game slots, in the
 	// same order as the original look..stop scan (the stop slot is never
 	// checked), so lastlook and the result are unchanged.
-	for (i = 0; i < MAXPLAYERS; i++)
-		ingame |= (UINT32)playeringame[i] << i;
+	if (thinkerplayers.valid)
+		ingame = thinkerplayers.ingame;
+	else
+		for (i = 0; i < MAXPLAYERS; i++)
+			ingame |= (UINT32)playeringame[i] << i;
 	pending = look ? (ingame >> look) | (ingame << (MAXPLAYERS - look)) : ingame;
 	pending &= ~(1U << (MAXPLAYERS - 1));
 

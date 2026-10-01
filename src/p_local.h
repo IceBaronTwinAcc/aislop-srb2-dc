@@ -75,6 +75,16 @@
 
 // both the head and tail of the thinker list
 extern thinker_t thinkercap;
+
+// Per-tic player snapshot taken by P_RunThinkers; valid only while it runs.
+typedef struct
+{
+	boolean valid;
+	UINT32 ingame; // playeringame[] as a bitmask
+	INT32 count; // in-game players with a mobj
+	fixed_t x[MAXPLAYERS], y[MAXPLAYERS];
+} thinkerplayers_t;
+extern thinkerplayers_t thinkerplayers;
 extern INT32 runcount;
 
 #ifdef DC_RUNTIME_PROFILE

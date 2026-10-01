@@ -4899,9 +4899,43 @@ static void P_KoopaThinker(mobj_t *koopa)
 //
 // P_MobjThinker
 //
+// Objects farther than this from every player stop thinking. It matches the
+// default hw_renderdist, so with default settings they are never visible.
+// It must not depend on that (local) cvar: dormancy is part of the synced
+// simulation and only uses player positions, so netgames/demos stay in step.
+#define DORMANT_DIST (4096*FRACUNIT)
+
+// Large levels such as Deep Sea Zone have hundreds of enemies, pushables,
+// monitors and mines whose every-tic movement, water and collision checks
+// dominated the Dreamcast tic. Ones nobody is near can simply wait.
+static boolean P_MobjIsDormant(mobj_t *mobj)
+{
+	INT32 i;
+
+	if (mobj->player || (mobj->flags & MF_BOSS))
+		return false;
+	if (!(mobj->flags & (MF_ENEMY|MF_PUSHABLE|MF_MONITOR))
+		&& mobj->type != MT_BIGMINE && mobj->type != MT_WATERDRIP)
+		return false;
+
+	if (!thinkerplayers.valid)
+		return false;
+
+	for (i = 0; i < thinkerplayers.count; i++)
+		if (P_AproxDistance(mobj->x - thinkerplayers.x[i],
+				mobj->y - thinkerplayers.y[i]) < DORMANT_DIST)
+			return false;
+
+	// No player mobjs at all (e.g. everyone dead/spectating): keep thinking.
+	return thinkerplayers.count > 0;
+}
+
 void P_MobjThinker(mobj_t *mobj)
 {
 	if (mobj->flags & MF_NOTHINK)
+		return;
+
+	if (P_MobjIsDormant(mobj))
 		return;
 
 	mobj->flags2 &= ~MF2_PUSHED;
@@ -6126,6 +6160,14 @@ void P_MobjThinker(mobj_t *mobj)
 
 		if (mobj->thinker.function.acv == P_RemoveThinkerDelayed)
 			return; // mobj was removed
+
+		// Springs only get MFE_ONGROUND from P_TryMove or an ONFLOORZ spawn,
+		// so ones placed on FOFs (hundreds in Deep Sea Zone) never stopped
+		// redoing this every tic. Settle them like floor springs instead;
+		// P_ThingHeightClip clears the flag again if their floor moves.
+		if ((mobj->flags & MF_SPRING) && !onmo && !tmfloorthing
+			&& mobj->z == mobj->floorz && !mobj->momz)
+			mobj->eflags |= MFE_ONGROUND;
 	}
 	else
 		mobj->eflags &= ~MFE_JUSTHITFLOOR;

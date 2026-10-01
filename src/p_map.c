@@ -1077,9 +1077,11 @@ boolean P_CheckPosition(mobj_t *thing, fixed_t x, fixed_t y)
 
 #ifdef POLYOBJECTS
 	// Check polyobjects and see if tmfloorz/tmceilingz need to be altered
-	{
-		validcount++;
+	validcount++;
 
+	// Skip the blockmap scan when the level has no polyobjects to find.
+	if (numPolyObjects)
+	{
 		xl = (unsigned)(tmbbox[BOXLEFT] - bmaporgx - MAXRADIUS)>>MAPBLOCKSHIFT;
 		xh = (unsigned)(tmbbox[BOXRIGHT] - bmaporgx + MAXRADIUS)>>MAPBLOCKSHIFT;
 		yl = (unsigned)(tmbbox[BOXBOTTOM] - bmaporgy - MAXRADIUS)>>MAPBLOCKSHIFT;
@@ -3863,15 +3865,14 @@ mobj_t *P_CheckOnmobj(mobj_t *thing)
 {
 	subsector_t *newsubsec;
 	fixed_t x = thing->x, y = thing->y;
-	mobj_t oldmo;
 
 	tmthing = thing;
 	tmflags = thing->flags;
-	// The NOCLIP exit below keeps the fake Z movement, so the snapshot used
-	// to undo it is only needed for other things (it's a large struct copy).
-	if (!(tmflags & MF_NOCLIP && tmthing->type != MT_GHOST))
-		oldmo = *thing;
-	P_FakeZMovement(tmthing);
+	// Only NOCLIP things (other than ghosts) keep the fake Z movement. For
+	// everything else it used to be undone by restoring a snapshot of the
+	// mobj, leaving only the global setup below, so skip both entirely.
+	if (tmflags & MF_NOCLIP && tmthing->type != MT_GHOST)
+		P_FakeZMovement(tmthing);
 
 	tmx = x;
 	tmy = y;
@@ -3893,10 +3894,5 @@ mobj_t *P_CheckOnmobj(mobj_t *thing)
 
 	validcount++;
 
-	//Exempt ghosts from momentum truncation. Jazz 2/21/09
-	if (tmflags & MF_NOCLIP && tmthing->type != MT_GHOST)
-		return NULL;
-
-	*tmthing = oldmo;
 	return NULL;
 }

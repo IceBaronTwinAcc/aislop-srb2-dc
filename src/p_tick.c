@@ -275,6 +275,32 @@ if ((*mop = targ) != NULL) // Set new target and if non-NULL, increase its count
 	return targ;
 }
 
+thinkerplayers_t thinkerplayers;
+
+// Player info that thinkers query per object, snapshotted once per tic so
+// hundreds of objects don't each rescan all MAXPLAYERS slots. Built only
+// from synced state, so it stays deterministic.
+static void P_SnapshotThinkerPlayers(void)
+{
+	INT32 i;
+
+	thinkerplayers.ingame = 0;
+	thinkerplayers.count = 0;
+	for (i = 0; i < MAXPLAYERS; i++)
+	{
+		if (!playeringame[i])
+			continue;
+		thinkerplayers.ingame |= 1U << i;
+		if (players[i].mo)
+		{
+			thinkerplayers.x[thinkerplayers.count] = players[i].mo->x;
+			thinkerplayers.y[thinkerplayers.count] = players[i].mo->y;
+			thinkerplayers.count++;
+		}
+	}
+	thinkerplayers.valid = true;
+}
+
 //
 // P_RunThinkers
 //
@@ -299,11 +325,13 @@ if ((*mop = targ) != NULL) // Set new target and if non-NULL, increase its count
 //
 static inline void P_RunThinkers(void)
 {
+	P_SnapshotThinkerPlayers();
 	for (currentthinker = thinkercap.next; currentthinker != &thinkercap; currentthinker = currentthinker->next)
 	{
 		if (currentthinker->function.acp1)
 			currentthinker->function.acp1(currentthinker);
 	}
+	thinkerplayers.valid = false;
 }
 
 //
