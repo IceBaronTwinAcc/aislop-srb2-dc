@@ -85,7 +85,8 @@ void S_ClearSfx(void);
 void S_Start(void);
 
 // Starts the level music deferred by S_Start(), once the level is visible.
-void S_StartPendingLevelMusic(void);
+void S_ChangeMusicDeferred(musicenum_t music_num, boolean looping);
+void S_StartPendingMusic(void);
 boolean S_LevelMusicPending(void);
 void DC_MusicThread_Stop(void);
 

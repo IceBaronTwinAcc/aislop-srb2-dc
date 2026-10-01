@@ -506,6 +506,11 @@ static void *DC_MusicRefillThread(void *p)
             dc_music_primed = true;
         if (!filled)
             thd_sleep(10);
+        else
+            // Let a game-thread disc read waiting on the GD-ROM lock run
+            // before the next sector; without this, filling the ring after
+            // a music change starved SFX loads for seconds.
+            thd_pass();
     }
 
     return NULL;
@@ -811,7 +816,7 @@ void S_Init(INT32 sfxVolume, INT32 digMusicVolume, INT32 midiMusicVolume)
 			// Player movement and common player feedback.
 			sfx_jump, sfx_wdjump, sfx_spin, sfx_spndsh, sfx_thok, sfx_spring,
 			sfx_itemup, sfx_lose, sfx_pop, sfx_shield, sfx_tink, sfx_spkdth,
-			sfx_drown,
+			sfx_drown, sfx_wtrdng, sfx_gasp,
 			// Common enemy combat sounds.
 			sfx_ghit, sfx_dmpain, sfx_cybdth, sfx_nbmper,
 			// Common level objects and water effects.
@@ -905,43 +910,58 @@ void S_StopSoundByNum(sfxenum_t sfxnum)
 }
 
 // Level music is started by S_Start() during level setup, but the rest of
-// the load (precaching, texture uploads) can take a while. Defer it until the
-// first level frame has been presented, see S_StartPendingLevelMusic().
-static boolean levelmusicpending = false;
+// the load (precaching, texture uploads) can take a while. Title music is
+// likewise requested before its graphics are cached. Defer such music until
+// the first frame of its gamestate has been presented, see
+// S_StartPendingMusic().
+static boolean musicpending = false;
+static musicenum_t pendingmusic;
+static boolean pendinglooping;
+static gamestate_t pendinggamestate;
+
+static void S_ChangeMusicDeferredFor(musicenum_t music_num, boolean looping, gamestate_t state)
+{
+	if (music_num == mus_None || music_num >= NUMMUSIC || mus_playing == &S_music[music_num])
+	{
+		S_ChangeMusic(music_num, looping);
+		return;
+	}
+
+	S_StopMusic();
+	musicpending = true;
+	pendingmusic = music_num;
+	pendinglooping = looping;
+	pendinggamestate = state;
+}
+
+void S_ChangeMusicDeferred(musicenum_t music_num, boolean looping)
+{
+	S_ChangeMusicDeferredFor(music_num, looping, gamestate);
+}
 
 void S_Start(void)
 {
-	musicenum_t music_num;
-
 	if (!(mapmusic & 2048))
 		mapmusic = mapheaderinfo[gamemap-1].musicslot;
 
 	mus_paused = 0;
 	nextcleanup = 15;
 
-	music_num = mapmusic & 2047;
-	if (music_num == mus_None || music_num >= NUMMUSIC || mus_playing == &S_music[music_num])
-	{
-		S_ChangeMusic(music_num, true);
-		return;
-	}
-
-	S_StopMusic();
-	levelmusicpending = true;
+	S_ChangeMusicDeferredFor(mapmusic & 2047, true, GS_LEVEL);
 }
 
 boolean S_LevelMusicPending(void)
 {
-	return levelmusicpending;
+	return musicpending && pendinggamestate == GS_LEVEL;
 }
 
-void S_StartPendingLevelMusic(void)
+void S_StartPendingMusic(void)
 {
-	if (!levelmusicpending)
+	if (!musicpending || gamestate != pendinggamestate)
 		return;
 
-	levelmusicpending = false;
-	S_ChangeMusic(mapmusic & 2047, true);
+	musicpending = false;
+	S_ChangeMusic(pendingmusic, pendinglooping);
 }
 
 typedef struct
@@ -1526,9 +1546,12 @@ void S_ChangeMusic(musicenum_t music_num, INT32 looping)
 {
 	musicinfo_t *music;
 
-	levelmusicpending = false;
+	musicpending = false;
 
-#if defined (DC) || defined (_WIN32_WCE) || defined (PSP) || defined(GP2X)
+// Dreamcast keeps cached SFX across music changes; level loads still clear
+// them. Flushing here made every power-up/drowning switch reload its sounds
+// from disc while the new music stream was competing for the GD-ROM.
+#if defined (_WIN32_WCE) || defined (PSP) || defined(GP2X)
 	S_ClearSfx();
 #endif
 

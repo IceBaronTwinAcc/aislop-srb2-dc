@@ -546,8 +546,7 @@ static void D_Display(void)
 		if (takescreenshot) // Only take screenshots after drawing.
 			M_DoScreenShot();
 
-		if (gamestate == GS_LEVEL)
-			S_StartPendingLevelMusic();
+		S_StartPendingMusic();
 
 		return;
 	}
@@ -564,6 +563,8 @@ static void D_Display(void)
 
 		WipeInAction = false;
 	}
+
+	S_StartPendingMusic();
 }
 
 // =========================================================================

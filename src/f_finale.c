@@ -122,7 +122,7 @@ void F_StartTitleScreen(void)
 
 	// IWAD dependent stuff.
 
-	S_ChangeMusic(mus_titles, looptitle);
+	S_ChangeMusicDeferred(mus_titles, looptitle);
 
 	finalecount = 0;
 	finalestage = 0;

@@ -1381,7 +1381,7 @@ static void displayticrate(fixed_t value)
 static void displayfps(void)
 {
 	static UINT32 lastms = 0, frames = 0, fps10 = 0;
-#ifdef DC_PVR
+#if defined (DC_PVR) && defined (_DEBUG)
 	static pvr_ta_stats_t ta;
 #endif
 	const UINT32 now = SDL_GetTicks();
@@ -1400,7 +1400,7 @@ static void displayfps(void)
 		fps10 = frames * 10000 / (now - lastms);
 		lastms = now;
 		frames = 0;
-#ifdef DC_PVR
+#if defined (DC_PVR) && defined (_DEBUG)
 		PVR_GetTAStats(&ta);
 #endif
 	}
@@ -1409,8 +1409,8 @@ static void displayfps(void)
 		y -= 8;
 	sprintf(s, "FPS: %u.%u", (unsigned)(fps10/10), (unsigned)(fps10%10));
 	V_DrawString(BASEVIDWIDTH - V_StringWidth(s), y, V_YELLOWMAP, s);
-#ifdef DC_PVR
-	// TA vertex/object pointer buffer peaks and error counts (real hardware
+#if defined (DC_PVR) && defined (_DEBUG)
+	// Debug builds only: TA vertex/object pointer buffer peaks and error counts (real hardware
 	// only). The second line counts errors in the last second:
 	// I = ISP cache overflow while rendering, P = vertex buffer full,
 	// O = object pointer buffer full, E = input error, F = input FIFO
